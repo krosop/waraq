@@ -1,0 +1,35 @@
+{
+  "name": "Waraq — PDF Reader",
+  "short_name": "Waraq",
+  "description": "Offline PDF reader for Android and web. Search, select and copy text, run OCR in English and Arabic, keep a local shelf, and share.",
+  "id": "./pdf-reader.html",
+  "start_url": "./pdf-reader.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ECEEF2",
+  "theme_color": "#0F4C5C",
+  "categories": ["productivity", "utilities", "books"],
+  "lang": "en",
+  "dir": "ltr",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

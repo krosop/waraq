@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <!-- Backing folio -->
+        <group
+            android:pivotX="256"
+            android:pivotY="256"
+            android:rotation="-5.5">
+            <path
+                android:fillAlpha="0.24"
+                android:fillColor="#E8DFCD"
+                android:pathData="M160,96 h192 c14.36,0 26,11.64 26,26 v268 c0,14.36 -11.64,26 -26,26 h-192 c-14.36,0 -26,-11.64 -26,-26 v-268 c0,-14.36 11.64,-26 26,-26 z" />
+        </group>
+        <!-- Primary folded folio sheet -->
+        <path
+            android:fillColor="#FFFDFA"
+            android:pathData="M164,96 H302 L378,172 V384 C378,401.67 363.67,416 346,416 H164 C146.33,416 132,401.67 132,384 V128 C132,110.33 146.33,96 164,96 Z" />
+        <!-- Folded dog-ear corner -->
+        <path
+            android:fillColor="#D99B38"
+            android:pathData="M302,96 L378,172 H324 C311.85,172 302,162.15 302,150 Z" />
+        <!-- Minimal archival lines -->
+        <path
+            android:strokeColor="#0F4C5C"
+            android:strokeAlpha="0.14"
+            android:strokeWidth="6"
+            android:strokeLineCap="round"
+            android:pathData="M168,142 L252,142 M168,162 L218,162" />
+        <!-- Calligraphic Arabic Waw -->
+        <group
+            android:translateX="4"
+            android:translateY="6">
+            <path
+                android:fillColor="#0F4C5C"
+                android:fillType="evenOdd"
+                android:pathData="M254,188 C286,188 310,212 315,247 C320,282 306,320 278,346 C252,370 214,382 176,376 C171,375 169,370 173,367 C205,358 237,344 260,321 C277,304 287,285 289,266 C275,278 258,284 240,284 C214,284 198,267 200,242 C202,212 225,188 254,188 Z M253,214 C238,214 227,226 227,240 C227,251 235,258 247,258 C265,258 281,247 285,232 C280,220 268,214 253,214 Z" />
+            <group
+                android:pivotX="201"
+                android:pivotY="306"
+                android:rotation="45">
+                <path
+                    android:fillColor="#D99B38"
+                    android:pathData="M194,295 h14 c2.2,0 4,1.8 4,4 v14 c0,2.2 -1.8,4 -4,4 h-14 c-2.2,0 -4,-1.8 -4,-4 v-14 c0,-2.2 1.8,-4 4,-4 z" />
+            </group>
+        </group>
+    </group>
+</vector>

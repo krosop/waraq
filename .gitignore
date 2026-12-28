@@ -1,0 +1,23 @@
+# Local workspace & unrelated app
+.freebuff/
+convertino/
+
+# Build outputs & signed APK binaries
+releases/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Android / Gradle generated files
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/.idea/
+android/*.iml
+
+# OS / Editor
+.DS_Store
+Thumbs.db

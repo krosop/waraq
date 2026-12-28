@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Waraq">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#176C80" />
+      <stop offset="50%" stop-color="#0F4C5C" />
+      <stop offset="100%" stop-color="#082D38" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="20%" cy="12%" r="70%">
+      <stop offset="0%" stop-color="#42B2C6" stop-opacity="0.30" />
+      <stop offset="65%" stop-color="#0F4C5C" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="folioGrad" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#FFFDFA" />
+      <stop offset="100%" stop-color="#EFE7D6" />
+    </linearGradient>
+    <linearGradient id="foldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6D17E" />
+      <stop offset="55%" stop-color="#D99B38" />
+      <stop offset="100%" stop-color="#B07119" />
+    </linearGradient>
+    <linearGradient id="wawGrad" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#156074" />
+      <stop offset="55%" stop-color="#0D4352" />
+      <stop offset="100%" stop-color="#072731" />
+    </linearGradient>
+    <filter id="folioShadow" x="-16%" y="-12%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#041920" flood-opacity="0.44" />
+    </filter>
+    <filter id="foldShadow" x="-30%" y="-20%" width="160%" height="160%">
+      <feDropShadow dx="-4" dy="6" stdDeviation="5" flood-color="#0A2B36" flood-opacity="0.22" />
+    </filter>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#bgGrad)" />
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#topGlow)" />
+  <rect x="4" y="4" width="504" height="504" rx="112" fill="none" stroke="#FFF8EB" stroke-opacity="0.16" stroke-width="2" />
+
+  <!-- Subtle backing folio sheet -->
+  <g transform="rotate(-5.5 256 256)" opacity="0.26">
+    <rect x="134" y="96" width="244" height="320" rx="26" fill="#E8DFCD" />
+  </g>
+
+  <!-- Primary Folded Folio Sheet -->
+  <g filter="url(#folioShadow)">
+    <path d="M164 96 H302 L378 172 V384 C378 401.67 363.67 416 346 416 H164 C146.33 416 132 401.67 132 384 V128 C132 110.33 146.33 96 164 96 Z" fill="url(#folioGrad)" />
+    <path d="M164 98 H300.5 L376 173.5 V384 C376 400.57 362.57 414 346 414 H164 C147.43 414 134 400.57 134 384 V128 C134 111.43 147.43 98 164 98 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2" />
+
+    <!-- Under-crease shadow beneath dog-ear -->
+    <path d="M302 172 L378 172 L378 190 L308 176 Z" fill="#0B3B49" opacity="0.12" />
+
+    <!-- Burnished-brass folded dog-ear corner -->
+    <path d="M302 96 L378 172 H324 C311.85 172 302 162.15 302 150 Z" fill="url(#foldGrad)" filter="url(#foldShadow)" />
+    <path d="M304.5 101.5 L372.5 169.5 H324 C313.23 169.5 304.5 160.77 304.5 150 Z" fill="none" stroke="#FFEBB8" stroke-opacity="0.58" stroke-width="1.5" />
+  </g>
+
+  <!-- Minimal archival ruled guide lines -->
+  <g stroke="#0F4C5C" stroke-opacity="0.13" stroke-width="5.5" stroke-linecap="round">
+    <line x1="168" y1="142" x2="252" y2="142" />
+    <line x1="168" y1="162" x2="218" y2="162" />
+  </g>
+
+  <!-- Authentic reed-pen calligraphic Arabic Waw (و): angled almond head + razor-tapered crescent tail -->
+  <g transform="translate(4 6)">
+    <path
+      fill="url(#wawGrad)"
+      fill-rule="evenodd"
+      d="M254 188
+         C286 188 310 212 315 247
+         C320 282 306 320 278 346
+         C252 370 214 382 176 376
+         C171 375 169 370 173 367
+         C205 358 237 344 260 321
+         C277 304 287 285 289 266
+         C275 278 258 284 240 284
+         C214 284 198 267 200 242
+         C202 212 225 188 254 188 Z
+         M253 214
+         C238 214 227 226 227 240
+         C227 251 235 258 247 258
+         C265 258 281 247 285 232
+         C280 220 268 214 253 214 Z"
+    />
+    <!-- Traditional calligraphic diamond bookmark accent (nuqta geometry) -->
+    <rect x="190" y="295" width="22" height="22" rx="4" transform="rotate(45 201 306)" fill="url(#foldGrad)" />
+  </g>
+</svg>
