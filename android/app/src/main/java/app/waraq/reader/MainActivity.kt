@@ -1,13 +1,17 @@
 package app.waraq.reader
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.view.View
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -16,6 +20,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -25,16 +30,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var topInsetSpacer: View
+    private lateinit var bottomInsetSpacer: View
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    @Volatile private var pendingPdfUri: Uri? = null
-    @Volatile private var pendingPdfName: String? = null
     private var pageReady = false
 
     private val openDocLauncher = registerForActivityResult(
@@ -56,20 +68,97 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
 
-        webView = WebView(this)
-        setContentView(webView)
+        // Explicit edge-to-edge: Android 15 (targetSdk 35) enforces it unconditionally,
+        // and WebView ignores View.paddingTop for its HTML viewport. Physical spacer Views
+        // guarantee the WebView stays strictly below status bar/cutout and above nav bar/IME.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
 
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val initialTopColor = if (isSystemDark) "#131A26" else "#FFFFFF"
+        val initialBottomColor = if (isSystemDark) "#0B0F17" else "#ECEEF2"
+
+        rootLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor(initialBottomColor))
+        }
+
+        topInsetSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0
+            )
+            setBackgroundColor(Color.parseColor(initialTopColor))
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            setBackgroundColor(Color.parseColor(initialBottomColor))
+        }
+
+        bottomInsetSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0
+            )
+            setBackgroundColor(Color.parseColor(initialBottomColor))
+        }
+
+        rootLayout.addView(topInsetSpacer)
+        rootLayout.addView(webView)
+        rootLayout.addView(bottomInsetSpacer)
+        setContentView(rootLayout)
+
+        applySystemBarAppearance(isDark = isSystemDark, topColorHex = initialTopColor, bottomColorHex = initialBottomColor)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val topParams = topInsetSpacer.layoutParams
+            if (topParams.height != bars.top) {
+                topParams.height = bars.top
+                topInsetSpacer.layoutParams = topParams
+            }
+            val bottomHeight = maxOf(bars.bottom, ime.bottom)
+            val bottomParams = bottomInsetSpacer.layoutParams
+            if (bottomParams.height != bottomHeight) {
+                bottomParams.height = bottomHeight
+                bottomInsetSpacer.layoutParams = bottomParams
+            }
+            view.setPadding(bars.left, 0, bars.right, 0)
             WindowInsetsCompat.CONSUMED
         }
+        ViewCompat.requestApplyInsets(rootLayout)
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        @Suppress("DEPRECATION")
         settings.databaseEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = true
@@ -93,6 +182,7 @@ class MainActivity : AppCompatActivity() {
                 filePathCallback = callback
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     type = "application/pdf"
                 }
                 return try {
@@ -120,7 +210,19 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl("https://$VIRTUAL_HOST/pdf-reader.html")
+        val port = LocalAssetServer.ensureStarted(applicationContext)
+        webView.loadUrl("http://$LOOPBACK_HOST:$port/pdf-reader.html")
+    }
+
+    private fun applySystemBarAppearance(isDark: Boolean, topColorHex: String, bottomColorHex: String) {
+        val topColor = Color.parseColor(topColorHex)
+        val bottomColor = Color.parseColor(bottomColorHex)
+        topInsetSpacer.setBackgroundColor(topColor)
+        bottomInsetSpacer.setBackgroundColor(bottomColor)
+        rootLayout.setBackgroundColor(bottomColor)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -178,86 +280,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val host = request?.url?.host
-            return host != VIRTUAL_HOST
+            return request?.url?.host != LOOPBACK_HOST
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-            val url = request?.url ?: return null
-            if (url.host != VIRTUAL_HOST) {
-                return WebResourceResponse(
-                    "text/plain",
-                    "UTF-8",
-                    403,
-                    "Blocked",
-                    emptyMap(),
-                    ByteArrayInputStream(ByteArray(0))
-                )
+            val host = request?.url?.host ?: return null
+            if (host == LOOPBACK_HOST) {
+                return null
             }
-
-            val path = (url.path ?: "/").removePrefix("/")
-            if (path == "__intent__/current.pdf") {
-                val uri = pendingPdfUri ?: return notFoundResponse()
-                return try {
-                    val stream = contentResolver.openInputStream(uri) ?: return notFoundResponse()
-                    WebResourceResponse(
-                        "application/pdf",
-                        null,
-                        200,
-                        "OK",
-                        mapOf("Cache-Control" to "no-store", "Access-Control-Allow-Origin" to "*"),
-                        stream
-                    )
-                } catch (_: Exception) {
-                    notFoundResponse()
-                }
-            }
-
-            val targetPath = if (path.isEmpty()) "index.html" else path
-            val candidates = if (targetPath.endsWith(".gz")) {
-                listOf("www/$targetPath.raw", "www/$targetPath")
-            } else {
-                listOf("www/$targetPath")
-            }
-            for (assetPath in candidates) {
-                try {
-                    val stream = assets.open(assetPath)
-                    val mime = guessMime(targetPath)
-                    val encoding = if (mime.startsWith("text/") || mime == "application/json" || mime == "image/svg+xml") "UTF-8" else null
-                    return WebResourceResponse(
-                        mime,
-                        encoding,
-                        200,
-                        "OK",
-                        mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "public, max-age=31536000"),
-                        stream
-                    )
-                } catch (_: Exception) {
-                }
-            }
-            return notFoundResponse()
-        }
-
-        private fun notFoundResponse(): WebResourceResponse =
-            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-
-        private fun guessMime(path: String): String {
-            val lower = path.lowercase()
-            return when {
-                lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html"
-                lower.endsWith(".js") || lower.endsWith(".mjs") -> "text/javascript"
-                lower.endsWith(".css") -> "text/css"
-                lower.endsWith(".wasm") -> "application/wasm"
-                lower.endsWith(".svg") -> "image/svg+xml"
-                lower.endsWith(".png") -> "image/png"
-                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-                lower.endsWith(".webp") -> "image/webp"
-                lower.endsWith(".json") || lower.endsWith(".webmanifest") -> "application/json"
-                lower.endsWith(".gz") || lower.endsWith(".bcmap") || lower.endsWith(".pfb") -> "application/octet-stream"
-                lower.endsWith(".ttf") -> "font/ttf"
-                lower.endsWith(".pdf") -> "application/pdf"
-                else -> "application/octet-stream"
-            }
+            return WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                403,
+                "Blocked",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0))
+            )
         }
     }
 
@@ -278,15 +316,13 @@ class MainActivity : AppCompatActivity() {
         fun setStatusBarTheme(theme: String, bgHex: String) {
             runOnUiThread {
                 try {
-                    val color = Color.parseColor(bgHex)
-                    @Suppress("DEPRECATION")
-                    window.statusBarColor = color
-                    @Suppress("DEPRECATION")
-                    window.navigationBarColor = color
-                    val lightBars = theme != "dark"
-                    val controller = WindowInsetsControllerCompat(window, window.decorView)
-                    controller.isAppearanceLightStatusBars = lightBars
-                    controller.isAppearanceLightNavigationBars = lightBars
+                    val isDark = theme == "dark"
+                    val topColorHex = when (theme) {
+                        "dark" -> "#131A26"
+                        "sepia" -> "#FBF6E8"
+                        else -> "#FFFFFF"
+                    }
+                    applySystemBarAppearance(isDark = isDark, topColorHex = topColorHex, bottomColorHex = bgHex)
                 } catch (_: Exception) {
                 }
             }
@@ -310,7 +346,6 @@ class MainActivity : AppCompatActivity() {
                 val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "document.pdf" }
                 val finalName = if (safeName.lowercase().endsWith(".pdf")) safeName else "$safeName.pdf"
                 val dir = File(cacheDir, "shared").apply { mkdirs() }
-                // Clean old shared files
                 dir.listFiles()?.forEach { it.delete() }
                 val outFile = File(dir, finalName)
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -333,12 +368,189 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private object LocalAssetServer {
+        private val pool = Executors.newCachedThreadPool()
+        private var serverSocket: ServerSocket? = null
+        private var port: Int = 0
+
+        @Synchronized
+        fun ensureStarted(appContext: Context): Int {
+            if (serverSocket != null && !serverSocket!!.isClosed && port > 0) return port
+            val loopback = InetAddress.getByName(LOOPBACK_HOST)
+            val candidates = (18473..18480).toList() + listOf(0)
+            var socket: ServerSocket? = null
+            for (candidate in candidates) {
+                try {
+                    socket = ServerSocket(candidate, 32, loopback)
+                    break
+                } catch (_: Exception) {
+                }
+            }
+            val bound = socket ?: error("Could not bind local loopback asset server")
+            serverSocket = bound
+            port = bound.localPort
+            Thread({
+                while (!bound.isClosed) {
+                    try {
+                        val client = bound.accept()
+                        pool.execute { handle(client, appContext) }
+                    } catch (_: Exception) {
+                        if (bound.isClosed) break
+                    }
+                }
+            }, "WaraqAssetServer").apply {
+                isDaemon = true
+                start()
+            }
+            return port
+        }
+
+        private fun handle(socket: Socket, appContext: Context) {
+            socket.use { s ->
+                try {
+                    s.soTimeout = 15000
+                    val input = BufferedInputStream(s.getInputStream())
+                    val requestLine = readAsciiLine(input) ?: return
+                    // Drain request headers until blank line
+                    while (true) {
+                        val h = readAsciiLine(input) ?: break
+                        if (h.isEmpty()) break
+                    }
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) return
+                    val method = parts[0].uppercase()
+                    val out = s.getOutputStream()
+                    if (method != "GET" && method != "HEAD") {
+                        writeEmpty(out, "405 Method Not Allowed")
+                        return
+                    }
+
+                    val rawPath = parts[1].substringBefore("?").substringBefore("#")
+                    val decoded = URLDecoder.decode(rawPath, "UTF-8").removePrefix("/")
+                    if (decoded.contains("..")) {
+                        writeEmpty(out, "403 Forbidden")
+                        return
+                    }
+                    val targetPath = if (decoded.isEmpty()) "index.html" else decoded
+
+                    if (targetPath == "__intent__/current.pdf") {
+                        val uri = pendingPdfUri
+                        if (uri == null) {
+                            writeEmpty(out, "404 Not Found")
+                            return
+                        }
+                        val stream = try {
+                            appContext.contentResolver.openInputStream(uri)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (stream == null) {
+                            writeEmpty(out, "404 Not Found")
+                            return
+                        }
+                        stream.use { ins ->
+                            val header = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/pdf\r\n" +
+                                    "Cache-Control: no-store\r\n" +
+                                    "Access-Control-Allow-Origin: *\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.US_ASCII)
+                            out.write(header)
+                            if (method == "GET") ins.copyTo(out, 65536)
+                            out.flush()
+                        }
+                        return
+                    }
+
+                    val assetCandidates = if (targetPath.endsWith(".gz")) {
+                        listOf("www/$targetPath.raw", "www/$targetPath")
+                    } else {
+                        listOf("www/$targetPath")
+                    }
+
+                    var bytes: ByteArray? = null
+                    for (candidate in assetCandidates) {
+                        try {
+                            appContext.assets.open(candidate).use { ins ->
+                                bytes = ins.readBytes()
+                            }
+                            break
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    val body = bytes
+                    if (body == null) {
+                        writeEmpty(out, "404 Not Found")
+                        return
+                    }
+
+                    val mime = guessMime(targetPath)
+                    val header = (
+                        "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: $mime\r\n" +
+                            "Content-Length: ${body.size}\r\n" +
+                            "Access-Control-Allow-Origin: *\r\n" +
+                            "Cache-Control: public, max-age=31536000\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                    out.write(header)
+                    if (method == "GET") out.write(body)
+                    out.flush()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun readAsciiLine(input: BufferedInputStream): String? {
+            val sb = StringBuilder()
+            while (true) {
+                val b = input.read()
+                if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+                if (b == '\n'.code) return sb.toString()
+                if (b != '\r'.code) sb.append(b.toChar())
+            }
+        }
+
+        private fun writeEmpty(out: java.io.OutputStream, status: String) {
+            val header = (
+                "HTTP/1.1 $status\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray(Charsets.US_ASCII)
+            out.write(header)
+            out.flush()
+        }
+
+        private fun guessMime(path: String): String {
+            val lower = path.lowercase()
+            return when {
+                lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html; charset=utf-8"
+                lower.endsWith(".js") || lower.endsWith(".mjs") -> "text/javascript; charset=utf-8"
+                lower.endsWith(".css") -> "text/css; charset=utf-8"
+                lower.endsWith(".wasm") -> "application/wasm"
+                lower.endsWith(".svg") -> "image/svg+xml"
+                lower.endsWith(".png") -> "image/png"
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+                lower.endsWith(".webp") -> "image/webp"
+                lower.endsWith(".json") || lower.endsWith(".webmanifest") -> "application/json; charset=utf-8"
+                lower.endsWith(".gz") || lower.endsWith(".bcmap") || lower.endsWith(".pfb") -> "application/octet-stream"
+                lower.endsWith(".ttf") -> "font/ttf"
+                lower.endsWith(".pdf") -> "application/pdf"
+                else -> "application/octet-stream"
+            }
+        }
+    }
+
     override fun onDestroy() {
         webView.destroy()
         super.onDestroy()
     }
 
     companion object {
-        private const val VIRTUAL_HOST = "appassets.androidplatform.net"
+        private const val LOOPBACK_HOST = "127.0.0.1"
+        @Volatile private var pendingPdfUri: Uri? = null
+        @Volatile private var pendingPdfName: String? = null
     }
 }

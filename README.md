@@ -9,7 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/krosop/waraq/releases/latest"><strong>Download Android APK (v2.0.0)</strong></a>
+  <a href="https://krosop.github.io/waraq/"><strong>Open Live Web App (HTTPS)</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/krosop/waraq/releases/latest"><strong>Download Android APK (v2.0.1)</strong></a>
 </p>
 
 ---
