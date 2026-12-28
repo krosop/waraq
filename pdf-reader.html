@@ -2290,8 +2290,8 @@
         if (state.pdf || state.opening) returnToLibrary();
       });
 
-      async function openArrayBuffer(rawBytes, name, requestedPage) {
-        if (!rawBytes || state.opening) return;
+      async function openArrayBuffer(rawBytes, name, requestedPage, allowInterrupt = false) {
+        if (!rawBytes || (state.opening && !allowInterrupt)) return;
         if (!hasPdfJs()) {
           toast("Reader library files are missing. Keep the vendor folder beside pdf-reader.html.");
           return;
@@ -3531,6 +3531,11 @@
         if (hasNativeAndroid()) {
           btnInstall.hidden = true;
           setChip("Offline ready", "ok");
+          try {
+            if ("serviceWorker" in navigator) {
+              navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
+            }
+          } catch (e) {}
           return;
         }
         if (isStandalone()) {
@@ -3608,18 +3613,31 @@
         return false;
       };
 
-      window.__openAndroidIntentPdf = async (fileName) => {
+      let lastHandledIntentToken = "";
+      window.__checkAndroidIntent = async () => {
+        if (!hasNativeAndroid() || typeof window.WaraqAndroid.claimPendingPdf !== "function") return false;
+        let raw = "";
+        try { raw = window.WaraqAndroid.claimPendingPdf() || ""; } catch (e) { return false; }
+        if (!raw) return false;
+        let claim;
+        try { claim = JSON.parse(raw); } catch (e) { return false; }
+        const token = String(claim.token || "");
+        if (!token || token === lastHandledIntentToken) return false;
+        lastHandledIntentToken = token;
         try {
-          const res = await fetch(new URL("__intent__/current.pdf", location.href).href, { cache: "no-store" });
+          const url = new URL("__intent__/current.pdf", location.href);
+          url.searchParams.set("t", token);
+          const res = await fetch(url.href, { cache: "no-store" });
           if (!res.ok) throw new Error("HTTP " + res.status);
           const buf = await res.arrayBuffer();
-          await openArrayBuffer(buf, fileName || "document.pdf");
+          await openArrayBuffer(buf, claim.name || "document.pdf", undefined, true);
         } catch (err) {
           console.error("Intent PDF open failed", err);
           toast("Could not open the shared PDF.");
         } finally {
-          try { window.WaraqAndroid?.clearPendingPdf?.(); } catch (e) {}
+          try { window.WaraqAndroid?.clearPendingPdf?.(token); } catch (e) {}
         }
+        return true;
       };
 
       /* ---------- Boot ---------- */
@@ -3628,13 +3646,8 @@
       setupOffline();
       renderRecentShelf();
 
-      // Check if launched directly from Android VIEW/SEND intent
-      try {
-        if (hasNativeAndroid() && typeof window.WaraqAndroid.getPendingPdfName === "function") {
-          const pendingName = window.WaraqAndroid.getPendingPdfName();
-          if (pendingName) window.__openAndroidIntentPdf(pendingName);
-        }
-      } catch (e) {}
+      // Check once on startup if launched directly from Android VIEW/SEND intent
+      window.__checkAndroidIntent();
     })();
   </script>
 </body>

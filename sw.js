@@ -1,9 +1,9 @@
 /*
  * Waraq service worker. GENERATED FILE - do not edit by hand.
  * Rebuild after changing app files:  node tools/build-sw.mjs
- * Cache version: waraq-15cbc1fab2
+ * Cache version: waraq-fb66071cb3
  */
-const VERSION = "waraq-15cbc1fab2";
+const VERSION = "waraq-fb66071cb3";
 const PRECACHE = [
   "./icons/apple-touch-icon.png",
   "./icons/favicon-32.png",

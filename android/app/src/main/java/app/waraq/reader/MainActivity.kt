@@ -167,7 +167,7 @@ class MainActivity : AppCompatActivity() {
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
         settings.mediaPlaybackRequiresUserGesture = false
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
         webView.addJavascriptInterface(WaraqBridge(), "WaraqAndroid")
@@ -210,6 +210,18 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        val prefs = getSharedPreferences("waraq_meta", Context.MODE_PRIVATE)
+        val currentVer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageManager.getPackageInfo(packageName, 0).longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionCode.toLong()
+        }
+        if (prefs.getLong("last_version_code", -1L) != currentVer) {
+            webView.clearCache(true)
+            prefs.edit().putLong("last_version_code", currentVer).apply()
+        }
+
         val port = LocalAssetServer.ensureStarted(applicationContext)
         webView.loadUrl("http://$LOOPBACK_HOST:$port/pdf-reader.html")
     }
@@ -235,21 +247,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun capturePdfIntent(intent: Intent?): Boolean {
         if (intent == null) return false
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
         val uri: Uri? = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
+                streamUri ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
             }
             else -> null
         }
         if (uri == null) return false
-        pendingPdfUri = uri
-        pendingPdfName = resolveDisplayName(uri) ?: "document.pdf"
+        val name = resolveDisplayName(uri) ?: "document.pdf"
+        // Clear action so configuration changes never re-capture the same intent.
+        intent.action = null
+        synchronized(intentLock) {
+            pendingIntentToken++
+            pendingPdfUri = uri
+            pendingPdfName = name
+            android.util.Log.i("WaraqIntent", "CAPTURED token=$pendingIntentToken name=$name")
+        }
         return true
     }
 
@@ -264,17 +285,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dispatchPendingPdfToJs() {
-        val name = pendingPdfName ?: return
-        val quoted = JSONObject.quote(name)
         webView.post {
-            webView.evaluateJavascript("window.__openAndroidIntentPdf && window.__openAndroidIntentPdf($quoted)", null)
+            webView.evaluateJavascript("window.__checkAndroidIntent && window.__checkAndroidIntent()", null)
         }
     }
 
     private inner class LocalAssetsClient : WebViewClient() {
         override fun onPageFinished(view: WebView?, url: String?) {
             pageReady = true
-            if (pendingPdfUri != null) {
+            val hasPending = synchronized(intentLock) { pendingPdfUri != null && claimedIntentToken != pendingIntentToken }
+            if (hasPending) {
                 dispatchPendingPdfToJs()
             }
         }
@@ -304,12 +324,29 @@ class MainActivity : AppCompatActivity() {
         fun isNativeApp(): Boolean = true
 
         @JavascriptInterface
-        fun getPendingPdfName(): String = pendingPdfName ?: ""
+        fun claimPendingPdf(): String {
+            synchronized(intentLock) {
+                if (pendingPdfUri == null || claimedIntentToken == pendingIntentToken) return ""
+                claimedIntentToken = pendingIntentToken
+                val json = JSONObject()
+                    .put("token", pendingIntentToken.toString())
+                    .put("name", pendingPdfName ?: "document.pdf")
+                    .toString()
+                android.util.Log.i("WaraqIntent", "CLAIMED token=$pendingIntentToken")
+                return json
+            }
+        }
 
         @JavascriptInterface
-        fun clearPendingPdf() {
-            pendingPdfUri = null
-            pendingPdfName = null
+        fun clearPendingPdf(tokenStr: String) {
+            val tok = tokenStr.toLongOrNull()
+            synchronized(intentLock) {
+                if (tok == null || pendingIntentToken == tok) {
+                    pendingPdfUri = null
+                    pendingPdfName = null
+                    android.util.Log.i("WaraqIntent", "CLEARED token=$tokenStr")
+                }
+            }
         }
 
         @JavascriptInterface
@@ -434,11 +471,12 @@ class MainActivity : AppCompatActivity() {
                     val targetPath = if (decoded.isEmpty()) "index.html" else decoded
 
                     if (targetPath == "__intent__/current.pdf") {
-                        val uri = pendingPdfUri
+                        val (uri, tok) = synchronized(intentLock) { pendingPdfUri to pendingIntentToken }
                         if (uri == null) {
                             writeEmpty(out, "404 Not Found")
                             return
                         }
+                        android.util.Log.i("WaraqIntent", "FETCHED current.pdf method=$method token=$tok")
                         val stream = try {
                             appContext.contentResolver.openInputStream(uri)
                         } catch (_: Exception) {
@@ -492,7 +530,7 @@ class MainActivity : AppCompatActivity() {
                             "Content-Type: $mime\r\n" +
                             "Content-Length: ${body.size}\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Cache-Control: public, max-age=31536000\r\n" +
+                            "Cache-Control: no-store\r\n" +
                             "Connection: close\r\n\r\n"
                         ).toByteArray(Charsets.US_ASCII)
                     out.write(header)
@@ -550,7 +588,10 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val LOOPBACK_HOST = "127.0.0.1"
-        @Volatile private var pendingPdfUri: Uri? = null
-        @Volatile private var pendingPdfName: String? = null
+        private val intentLock = Any()
+        private var pendingIntentToken: Long = 0L
+        private var claimedIntentToken: Long = 0L
+        private var pendingPdfUri: Uri? = null
+        private var pendingPdfName: String? = null
     }
 }
