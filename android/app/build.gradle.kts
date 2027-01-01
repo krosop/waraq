@@ -12,6 +12,9 @@ val syncWebAssets by tasks.registering(Sync::class) {
         include(
             "index.html",
             "pdf-reader.html",
+            "app.css",
+            "app-tools.js",
+            "app.js",
             "manifest.webmanifest",
             "sw.js",
             "icons/**",
@@ -31,8 +34,8 @@ android {
         applicationId = "app.waraq.reader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.0.1"
+        versionCode = 6
+        versionName = "3.0.0"
     }
 
     signingConfigs {

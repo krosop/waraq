@@ -1,10 +1,13 @@
 /*
  * Waraq service worker. GENERATED FILE - do not edit by hand.
  * Rebuild after changing app files:  node tools/build-sw.mjs
- * Cache version: waraq-fb66071cb3
+ * Cache version: waraq-9b383192ba
  */
-const VERSION = "waraq-fb66071cb3";
+const VERSION = "waraq-9b383192ba";
 const PRECACHE = [
+  "./app-tools.js",
+  "./app.css",
+  "./app.js",
   "./icons/apple-touch-icon.png",
   "./icons/favicon-32.png",
   "./icons/icon-192.png",
@@ -15,6 +18,7 @@ const PRECACHE = [
   "./index.html",
   "./manifest.webmanifest",
   "./pdf-reader.html",
+  "./vendor/pdf-lib/pdf-lib.min.js",
   "./vendor/pdfjs/cmaps/78-EUC-H.bcmap",
   "./vendor/pdfjs/cmaps/78-EUC-V.bcmap",
   "./vendor/pdfjs/cmaps/78-H.bcmap",

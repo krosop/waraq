@@ -17,7 +17,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const ROOT_FILES = ["index.html", "pdf-reader.html", "manifest.webmanifest"];
+const ROOT_FILES = ["index.html", "pdf-reader.html", "app.css", "app-tools.js", "app.js", "manifest.webmanifest"];
 const WALK_DIRS = ["icons", "vendor"];
 const SKIP_NAMES = new Set(["LICENSE", "LICENSE.md"]);
 const SKIP_EXT = new Set([".map", ".md", ".txt"]);

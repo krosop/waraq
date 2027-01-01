@@ -1,6 +1,8 @@
 package app.waraq.reader
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -8,7 +10,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.view.WindowManager
@@ -47,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bottomInsetSpacer: View
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCaptureUri: Uri? = null
     private var pageReady = false
 
     private val openDocLauncher = registerForActivityResult(
@@ -54,11 +62,26 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val callback = filePathCallback
         filePathCallback = null
+        val captureUri = pendingCaptureUri
+        pendingCaptureUri = null
         if (callback == null) return@registerForActivityResult
         if (result.resultCode == RESULT_OK) {
-            val uri = result.data?.data
-            if (uri != null) {
-                callback.onReceiveValue(arrayOf(uri))
+            val uris = ArrayList<Uri>()
+            if (captureUri != null) {
+                uris.add(captureUri)
+            } else {
+                val data = result.data
+                val clip = data?.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data?.data?.let { uris.add(it) }
+                }
+            }
+            if (uris.isNotEmpty()) {
+                callback.onReceiveValue(uris.toTypedArray())
                 return@registerForActivityResult
             }
         }
@@ -88,10 +111,8 @@ class MainActivity : AppCompatActivity() {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
-        val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val initialTopColor = if (isSystemDark) "#131A26" else "#FFFFFF"
-        val initialBottomColor = if (isSystemDark) "#0B0F17" else "#ECEEF2"
+        val initialTopColor = "#0F0F10"
+        val initialBottomColor = "#080808"
 
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -132,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(bottomInsetSpacer)
         setContentView(rootLayout)
 
-        applySystemBarAppearance(isDark = isSystemDark, topColorHex = initialTopColor, bottomColorHex = initialBottomColor)
+        applySystemBarAppearance(isDark = true, topColorHex = initialTopColor, bottomColorHex = initialBottomColor)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
             val bars = insets.getInsets(
@@ -180,10 +201,46 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
+                pendingCaptureUri = null
+                if (callback == null) return false
+                val accept = params?.acceptTypes?.filter { it.isNotBlank() } ?: emptyList()
+                var wantsImage = accept.any { it.startsWith("image/") || it.contains("image") }
+                var wantsPdf = accept.any { it.contains("pdf") }
+                if (!wantsImage && !wantsPdf) wantsPdf = true
+                val wantsCamera = params?.isCaptureEnabled == true && wantsImage && !wantsPdf
+
+                if (wantsCamera) {
+                    try {
+                        val dir = File(cacheDir, "captures").apply { mkdirs() }
+                        dir.listFiles()?.forEach { it.delete() }
+                        val outFile = File(dir, "scan-${System.currentTimeMillis()}.jpg")
+                        val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", outFile)
+                        pendingCaptureUri = uri
+                        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                            clipData = ClipData.newRawUri("output", uri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        openDocLauncher.launch(intent)
+                        return true
+                    } catch (_: Exception) {
+                        pendingCaptureUri = null
+                    }
+                }
+
+                val mimeTypes = ArrayList<String>()
+                if (wantsPdf) mimeTypes.add("application/pdf")
+                if (wantsImage) mimeTypes.add("image/*")
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    type = "application/pdf"
+                    if (params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    type = if (mimeTypes.size == 1) mimeTypes[0] else "*/*"
+                    if (mimeTypes.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                    }
                 }
                 return try {
                     openDocLauncher.launch(intent)
@@ -355,7 +412,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val isDark = theme == "dark"
                     val topColorHex = when (theme) {
-                        "dark" -> "#131A26"
+                        "dark" -> "#0F0F10"
                         "sepia" -> "#FBF6E8"
                         else -> "#FFFFFF"
                     }
@@ -377,11 +434,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        private fun sanitizeName(fileName: String?, fallback: String, forceExt: String?): String {
+            var safe = (fileName ?: "").replace(Regex("[^\\p{L}\\p{N}._\\- ]"), "_").trim().ifBlank { fallback }
+            if (safe.length > 120) safe = safe.take(120)
+            if (forceExt != null && !safe.lowercase().endsWith(forceExt)) safe += forceExt
+            return safe
+        }
+
         @JavascriptInterface
-        fun sharePdfBase64(base64: String, fileName: String): Boolean {
+        fun shareBase64(base64: String, fileName: String, mime: String): Boolean {
             return try {
-                val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "document.pdf" }
-                val finalName = if (safeName.lowercase().endsWith(".pdf")) safeName else "$safeName.pdf"
+                val safeMime = mime.ifBlank { "application/octet-stream" }
+                val isPdf = safeMime == "application/pdf"
+                val finalName = sanitizeName(fileName, if (isPdf) "document.pdf" else "file", if (isPdf) ".pdf" else null)
                 val dir = File(cacheDir, "shared").apply { mkdirs() }
                 dir.listFiles()?.forEach { it.delete() }
                 val outFile = File(dir, finalName)
@@ -391,16 +456,87 @@ class MainActivity : AppCompatActivity() {
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", outFile)
                 runOnUiThread {
                     val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/pdf"
+                        type = safeMime
                         putExtra(Intent.EXTRA_STREAM, uri)
                         putExtra(Intent.EXTRA_SUBJECT, finalName)
+                        clipData = ClipData.newUri(contentResolver, finalName, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    startActivity(Intent.createChooser(intent, "Share PDF"))
+                    startActivity(Intent.createChooser(intent, if (isPdf) "Share PDF" else "Share file"))
                 }
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun sharePdfBase64(base64: String, fileName: String): Boolean {
+            return shareBase64(base64, fileName, "application/pdf")
+        }
+
+        @JavascriptInterface
+        fun saveBase64(base64: String, fileName: String, mime: String): String {
+            return try {
+                val safeMime = mime.ifBlank { "application/octet-stream" }
+                val safeName = sanitizeName(fileName, if (safeMime == "application/pdf") "document.pdf" else "file", null)
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Waraq")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val resolver = contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return ""
+                    try {
+                        val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("No output stream")
+                        out.use { it.write(bytes) }
+                        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                        resolver.update(uri, done, null, null)
+                        "Downloads/Waraq/$safeName"
+                    } catch (_: Exception) {
+                        try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                        ""
+                    }
+                } else {
+                    val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "Waraq").apply { mkdirs() }
+                    val outFile = File(dir, safeName)
+                    FileOutputStream(outFile).use { it.write(bytes) }
+                    outFile.absolutePath
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun printPage() {
+            runOnUiThread {
+                try {
+                    val printManager = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                    val adapter = webView.createPrintDocumentAdapter("Waraq document")
+                    printManager.print("Waraq document", adapter, PrintAttributes.Builder().build())
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun exitApp() {
+            runOnUiThread {
+                try { finishAndRemoveTask() } catch (_: Exception) { finish() }
             }
         }
     }
