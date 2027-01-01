@@ -18,6 +18,11 @@ android/keystore/
 android/.idea/
 android/*.iml
 
+# Desktop / Tauri build outputs
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

@@ -389,7 +389,8 @@
     } else {
       const saved = results.filter((r) => r.result === "saved").length;
       const dl = results.filter((r) => r.result === "downloaded").length;
-      toast(saved ? `Saved ${results.length} files to Downloads/Waraq` : dl ? `Downloaded ${results.length} files` : `Shared ${results.length} files`);
+      const where = W.isDesktop && W.isDesktop() ? "" : " to Downloads/Waraq";
+      toast(saved ? `Saved ${results.length} files${where}` : dl ? `Downloaded ${results.length} files` : `Shared ${results.length} files`);
     }
   }
 
@@ -712,7 +713,7 @@
       if (saveAs && W.openForm) {
         const v = await W.openForm({
           title: "Save as",
-          fields: [{ name: "name", label: "File name", value: name, hint: "Saved as PDF. On Android it goes to Downloads/Waraq." }],
+          fields: [{ name: "name", label: "File name", value: name, hint: "Saved as PDF. On Android it goes to Downloads/Waraq. On PC you choose the folder." }],
           submitLabel: "Save",
         });
         if (!v) return;
@@ -725,7 +726,8 @@
       const result = await W.deliverFile(bytes, name, "application/pdf", { preferSave: true });
       if (!result) return;
       if (result === "saved" || result === "downloaded") {
-        await W.replaceActive(bytes, { page, name, toast: result === "saved" ? "Saved " + name + " to Downloads/Waraq" : "Downloaded " + name });
+        const savedMsg = W.isDesktop && W.isDesktop() ? "Saved " + name : "Saved " + name + " to Downloads/Waraq";
+        await W.replaceActive(bytes, { page, name, toast: result === "saved" ? savedMsg : "Downloaded " + name });
       } else {
         toast("Shared " + name);
       }
@@ -741,6 +743,7 @@
       const r = await W.shareFile(bytes, name, "application/pdf");
       if (r === "shared") toast("Sharing " + name);
       else if (r === "downloaded") toast("Downloaded " + name);
+      else if (r === "saved") toast("Saved " + name);
     } catch (err) { handleErr(err); }
   }
 

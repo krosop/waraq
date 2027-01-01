@@ -312,7 +312,7 @@
     selection: null, selBarTouch: 0, autoSelKey: "",
     search: { open: false, query: "", hits: [], index: -1, busy: false, token: 0, results: [] },
     ocr: { running: false, cancelled: false, worker: null, workerLang: null, workerCreating: null },
-    installPrompt: null, intentInFlight: null,
+    installPrompt: null, intentInFlight: null, desktopLaunch: false,
     recent: [], db: null, autoOcrTimer: null, autoSaveTimer: null,
     rendering: false, renderAgain: false,
   };
@@ -340,6 +340,10 @@
     try { return !!(window.WaraqAndroid && window.WaraqAndroid.isNativeApp && window.WaraqAndroid.isNativeApp()); } catch (e) { return false; }
   }
   W.isNative = isNative;
+  function isDesktop() {
+    try { return !!(window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function" && !isNative()); } catch (e) { return false; }
+  }
+  W.isDesktop = isDesktop;
 
   /* --------------------------------------------------------------- dialogs */
   let dlgHooks = null;
@@ -606,8 +610,24 @@
       return null;
     }
   }
+  /* Desktop shell: native Save dialog through the Tauri bridge. Returns the saved path,
+     false when the user cancels, or "" when the bridge is unavailable or fails. */
+  async function desktopSave(bytes, name) {
+    try {
+      if (!isDesktop()) return "";
+      const saved = await window.__TAURI__.core.invoke("save_file", { name, dataBase64: b64(bytes) });
+      return saved ? String(saved) : false;
+    } catch (e) { console.warn("Desktop save failed", e); return ""; }
+  }
   async function shareFile(bytes, name, mime) {
     if (nativeShare(bytes, name, mime)) return "shared";
+    if (isDesktop()) {
+      const saved = await desktopSave(bytes, name);
+      if (saved) return "saved";
+      if (saved === false) return null;
+      downloadBytes(bytes, name, mime);
+      return "downloaded";
+    }
     const shared = await webShare(bytes, name, mime);
     if (shared === "shared") return "shared";
     if (shared === "aborted") return null;
@@ -620,6 +640,12 @@
       const saved = nativeSave(bytes, name, mime);
       if (saved) return "saved";
       if (nativeShare(bytes, name, mime)) return "shared";
+    }
+    if (isDesktop()) {
+      const saved = await desktopSave(bytes, name);
+      if (saved) return "saved";
+      if (saved === false) return null;
+      /* The bridge failed: fall through to a normal browser download. */
     }
     if (o.preferShare) {
       const shared = await webShare(bytes, name, mime);
@@ -791,6 +817,9 @@
     if (!state.tabs.length) {
       if (isNative() && settings.quitOnCloseLast && window.WaraqAndroid && window.WaraqAndroid.exitApp) {
         try { window.WaraqAndroid.exitApp(); return; } catch (e) {}
+      }
+      if (isDesktop() && settings.quitOnCloseLast) {
+        try { window.__TAURI__.core.invoke("exit_app"); return; } catch (e) {}
       }
       const fresh = createTabRecord(); state.tabs.push(fresh);
       activateTab(fresh.id);
@@ -2837,11 +2866,49 @@
     } catch (err) { toast(String((err && err.message) || "Could not read the image.").slice(0, 140)); }
   }
 
+  /* ---------------------------------------------------------- desktop shell */
+  async function openDesktopPaths(paths) {
+    for (const p of paths || []) {
+      const full = String(p || "");
+      if (!full) continue;
+      const name = full.split(/[\\/]/).pop() || "file";
+      try {
+        const b64 = await window.__TAURI__.core.invoke("read_file_base64", { path: full });
+        const bytes = W.base64ToBytes(String(b64 || ""));
+        if (/\.pdf$/i.test(name) || (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) {
+          await openTabFromBytes(bytes, name, { activate: true });
+        } else if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) {
+          const file = new File([bytes], name);
+          const res = await W.buildPdfFromImageFiles([file]);
+          await W.openGenerated(res.bytes, "Scanned page.pdf", { toast: "Created a PDF from 1 image." });
+        } else {
+          toast("Choose a PDF or an image.");
+        }
+      } catch (err) {
+        toast("Could not open " + name + ".");
+      }
+    }
+  }
+  async function setupDesktop() {
+    if (!isDesktop()) return;
+    try {
+      window.__TAURI__.event.listen("tauri://drag-drop", (ev) => {
+        const paths = (ev && ev.payload && ev.payload.paths) || [];
+        if (paths.length) openDesktopPaths(paths);
+      });
+    } catch (e) { console.warn("Desktop drag-drop unavailable", e); }
+    try {
+      const paths = await window.__TAURI__.core.invoke("take_launch_files");
+      if (paths && paths.length) { state.desktopLaunch = true; await openDesktopPaths(paths); }
+    } catch (e) { console.warn("Desktop launch files failed", e); }
+  }
+
   /* ------------------------------------------------------------ PWA / chip */
   function updateOfflineChip() {
     const chip = $("offlineChip"); if (!chip) return;
     let txt = "Works offline";
     if (location.protocol === "file:") txt = "Local file";
+    else if (isDesktop()) txt = "Offline · files bundled";
     else if (!isNative() && navigator.serviceWorker && navigator.serviceWorker.controller) txt = "Offline ready";
     else if (!isNative() && navigator.onLine === false) txt = "Offline · files bundled";
     chip.textContent = txt;
@@ -2863,6 +2930,11 @@
     W.openInfo("Install Waraq", "<p>On Android, open this page in Chrome (HTTPS or localhost), then tap <strong>Install app</strong> or use the browser menu and choose <strong>Add to Home screen</strong>. Waraq then opens from the home screen and works fully offline.</p><p style=\"margin-top:8px\">The install prompt is not offered by this browser right now.</p>");
   }
   function setupPwa() {
+    if (isDesktop()) {
+      hideInstallButtons();
+      updateOfflineChip();
+      return;
+    }
     if (isNative()) {
       hideInstallButtons();
       /* The APK serves its own files; remove any stale service worker or cache from older versions. */
@@ -3152,10 +3224,11 @@
   }
   function exitApp() {
     if (isNative() && window.WaraqAndroid && window.WaraqAndroid.exitApp) { try { window.WaraqAndroid.exitApp(); return; } catch (e) {} }
+    if (isDesktop()) { try { window.__TAURI__.core.invoke("exit_app"); return; } catch (e) {} }
     W.openInfo("Exit", "<p>Close this tab or window to exit Waraq. Your documents stay on this device.</p>");
   }
   function checkUpdate() {
-    W.openInfo("Check for updates", "<p>You are running <strong>Waraq " + APP_VERSION + "</strong>, the latest build.</p><p style=\"margin-top:8px\">Waraq never downloads updates in the background. New versions are installed from an APK file.</p>");
+    W.openInfo("Check for updates", "<p>You are running <strong>Waraq " + APP_VERSION + "</strong>, the latest build.</p><p style=\"margin-top:8px\">Waraq never downloads updates in the background. New versions are installed from the Waraq release files on GitHub.</p>");
   }
   function cycleTab(dir) {
     if (state.tabs.length < 2) return;
@@ -3970,9 +4043,10 @@
           if (navigator.storage && navigator.storage.estimate) { const est = await navigator.storage.estimate(); extra += '<dt>Storage used</dt><dd>' + W.fmtBytes(est.usage || 0) + ' of ' + W.fmtBytes(est.quota || 0) + "</dd>"; }
         } catch (e) {}
         let sw = "n/a";
-        try { if (navigator.serviceWorker && navigator.serviceWorker.controller) sw = "Controlling the page"; else if (navigator.serviceWorker) sw = "Not controlling"; } catch (e) {}
+        if (isDesktop()) sw = "Not used";
+        else { try { if (navigator.serviceWorker && navigator.serviceWorker.controller) sw = "Controlling the page"; else if (navigator.serviceWorker) sw = "Not controlling"; } catch (e) {} }
         const tab = activeTab();
-        const err = W.openInfo("Diagnostics", '<dl class="kv"><dt>App version</dt><dd>' + APP_VERSION + '</dd><dt>Runtime</dt><dd>' + (isNative() ? "Android app" : "Browser at " + esc(location.protocol)) + '</dd><dt>Theme</dt><dd>' + esc(resolvedTheme()) + ' · ' + esc(settings.accent) + '</dd><dt>pdf.js</dt><dd>' + (window.pdfjsLib ? "loaded" : "missing") + '</dd><dt>pdf-lib</dt><dd>' + (window.PDFLib ? "loaded" : "missing") + '</dd><dt>Tesseract.js</dt><dd>' + (window.Tesseract ? "loaded" : "missing") + (state.ocr.workerLang ? " · worker " + esc(state.ocr.workerLang) : "") + '</dd><dt>Service worker</dt><dd>' + esc(sw) + '</dd><dt>Recent documents</dt><dd>' + state.recent.length + '</dd>' + (tab && tab.pdf ? '<dt>Open document</dt><dd>' + esc(tab.name) + " · " + tab.numPages + " pages · " + W.fmtBytes(tab.bytes.byteLength) + "</dd>" : "") + extra + '</dl>');
+        const err = W.openInfo("Diagnostics", '<dl class="kv"><dt>App version</dt><dd>' + APP_VERSION + '</dd><dt>Runtime</dt><dd>' + (isNative() ? "Android app" : isDesktop() ? "Desktop app" : "Browser at " + esc(location.protocol)) + '</dd><dt>Theme</dt><dd>' + esc(resolvedTheme()) + ' · ' + esc(settings.accent) + '</dd><dt>pdf.js</dt><dd>' + (window.pdfjsLib ? "loaded" : "missing") + '</dd><dt>pdf-lib</dt><dd>' + (window.PDFLib ? "loaded" : "missing") + '</dd><dt>Tesseract.js</dt><dd>' + (window.Tesseract ? "loaded" : "missing") + (state.ocr.workerLang ? " · worker " + esc(state.ocr.workerLang) : "") + '</dd><dt>Service worker</dt><dd>' + esc(sw) + '</dd><dt>Recent documents</dt><dd>' + state.recent.length + '</dd>' + (tab && tab.pdf ? '<dt>Open document</dt><dd>' + esc(tab.name) + " · " + tab.numPages + " pages · " + W.fmtBytes(tab.bytes.byteLength) + "</dd>" : "") + extra + '</dl>');
         void err;
       } else if (act === "whats-new") showWhatsNew();
       else if (act === "shortcuts") showShortcuts();
@@ -4016,11 +4090,12 @@
     state.tabs.push(first); state.activeId = first.id;
     viewer.hidden = true; $("toolbar").hidden = true; $("startScreen").hidden = false;
     renderTabs();
+    await setupDesktop();
     await loadRecent();
     if (settings.reopenOnLaunch && state.recent.length) {
       setTimeout(async () => {
         const cur = activeTab();
-        if (!cur || !cur.empty || state.intentInFlight || document.querySelector("dialog[open]") || state.settingsOpen) return;
+        if (!cur || !cur.empty || state.intentInFlight || state.desktopLaunch || document.querySelector("dialog[open]") || state.settingsOpen) return;
         if (state.recent[0] && activeTab() && activeTab().empty) openRecent(state.recent[0]);
       }, 750);
     }

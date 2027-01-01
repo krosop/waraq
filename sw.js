@@ -1,9 +1,9 @@
 /*
  * Waraq service worker. GENERATED FILE - do not edit by hand.
  * Rebuild after changing app files:  node tools/build-sw.mjs
- * Cache version: waraq-9b383192ba
+ * Cache version: waraq-ec30b93478
  */
-const VERSION = "waraq-9b383192ba";
+const VERSION = "waraq-ec30b93478";
 const PRECACHE = [
   "./app-tools.js",
   "./app.css",
