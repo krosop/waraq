@@ -336,8 +336,31 @@
       </button>
     </div>
     <div class="dlg-body">
-      <p>Sign below with your finger or a stylus.</p>
-      <div class="sig-wrap"><canvas id="sigCanvas" class="sig-canvas"></canvas></div>
+      <p id="sigHint">Sign below with your finger, mouse or a stylus.</p>
+      <div class="seg sig-tabs" role="group" aria-label="Signature method">
+        <button type="button" data-sigtab="draw" aria-pressed="true">Draw</button>
+        <button type="button" data-sigtab="type" aria-pressed="false">Type</button>
+        <button type="button" data-sigtab="image" aria-pressed="false">Upload</button>
+      </div>
+      <div class="sig-pane" data-sigpane="draw">
+        <div class="sig-wrap"><canvas id="sigCanvas" class="sig-canvas"></canvas></div>
+      </div>
+      <div class="sig-pane" data-sigpane="type" hidden>
+        <input id="sigTypeName" class="sig-input" type="text" placeholder="Type your name" aria-label="Signature name" autocomplete="off" maxlength="60" />
+        <select id="sigTypeFont" class="sig-input" aria-label="Signature style">
+          <option value="cursive">Script</option>
+          <option value="serif">Serif italic</option>
+          <option value="sans">Clean sans</option>
+        </select>
+        <div class="sig-wrap"><canvas id="sigTypePreview" class="sig-canvas sig-preview"></canvas></div>
+      </div>
+      <div class="sig-pane" data-sigpane="image" hidden>
+        <div class="sig-upload">
+          <button type="button" class="btn" id="sigImagePick">Choose image…</button>
+          <span class="hint">PNG or JPEG. A photo of your signature on white paper works well.</span>
+        </div>
+        <div class="sig-wrap"><img id="sigImagePreview" class="sig-img-preview" alt="Signature preview" hidden /></div>
+      </div>
     </div>
     <div class="dlg-foot">
       <button class="btn ghost" id="sigClear" type="button">Clear</button>
@@ -345,6 +368,30 @@
       <button class="btn primary" id="sigSave" type="button">Use signature</button>
     </div>
   </dialog>
+
+  <div id="ttsBar" class="tts-bar" role="region" aria-label="Read aloud controls" hidden>
+    <span class="tts-ic" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></svg>
+    </span>
+    <div class="tts-info">
+      <strong id="ttsTitle">Read aloud</strong>
+      <span id="ttsNow">Ready</span>
+    </div>
+    <div class="tts-ctrls">
+      <button class="icon-btn" id="ttsPrev" type="button" aria-label="Previous sentence" title="Previous sentence"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 5v14"/><path d="M19 5.5L9 12l10 6.5z"/></svg></button>
+      <button class="icon-btn tts-play" id="ttsPlay" type="button" aria-label="Pause reading" title="Pause"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
+      <button class="icon-btn" id="ttsNext" type="button" aria-label="Next sentence" title="Next sentence"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 5v14"/><path d="M5 5.5L15 12 5 18.5z"/></svg></button>
+      <button class="icon-btn" id="ttsStop" type="button" aria-label="Stop reading" title="Stop"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.6"/></svg></button>
+      <select id="ttsVoice" aria-label="Voice" title="Voice"></select>
+      <select id="ttsRate" aria-label="Reading speed" title="Speed">
+        <option value="0.75">0.75×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.25">1.25×</option>
+        <option value="1.5">1.5×</option>
+        <option value="1.75">1.75×</option>
+      </select>
+    </div>
+  </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
 

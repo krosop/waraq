@@ -6,7 +6,7 @@
   "use strict";
   const W = (window.WQ = window.WQ || {});
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = "3.0.0";
+  const APP_VERSION = "3.1.0";
   const PDFJS_BASE = new URL("vendor/pdfjs/", location.href).href;
   const TESS_BASE = new URL("vendor/tessdata/", location.href).href;
   const TESS_DIR = new URL("vendor/tesseract/", location.href).href;
@@ -123,6 +123,13 @@
     page: '<path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/>',
     appearance: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M12 7h4.5M12 11h6M12 15h5M12 19h3.5"/>',
     sounds: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
+    form: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/>',
+    scrollDown: '<path d="M12 4v14m0 0l-4.5-4.5M12 18l4.5-4.5M5 21h14"/>',
+    play: '<path d="M8 5l11 7-11 7z"/>',
+    pause: '<path d="M8 5v14M16 5v14"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="1.6"/>',
+    prevTrack: '<path d="M6 5v14"/><path d="M19 5.5L9 12l10 6.5z"/>',
+    nextTrack: '<path d="M18 5v14"/><path d="M5 5.5L15 12 5 18.5z"/>',
     agents: '<path d="M12 4l1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6zM18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8z"/>',
     plugins: '<path d="M9 4.5h3v3a1.8 1.8 0 1 0 3.6 0v-3H19v4.4h-2.6a1.8 1.8 0 1 0 0 3.6H19V19h-4.6v-2.6a1.8 1.8 0 1 0-3.6 0V19H5v-4.6h2.6a1.8 1.8 0 1 0 0-3.6H5V5h4z"/>',
     troubleshooting: '<path d="M14.5 6.5a3.5 3.5 0 0 0-4.8 4.4L4 16.6V20h3.4l5.7-5.7a3.5 3.5 0 0 0 4.4-4.8l-2.4 2.4-2-2z"/>',
@@ -238,6 +245,7 @@
     reopenOnLaunch: true, quitOnCloseLast: false, keepRecent: true, smoothScroll: true,
     arrowNav: true, autoOrientation: true, autoSave: false, sounds: false,
     autoOcr: false, ocrLang: "eng+ara",
+    ocrEngine: "tesseract", nuqtaMode: "as-written", nuqtaQuality: "best", autoScrollSpeed: "medium",
     markColor: { highlight: "yellow", underline: "yellow", strike: "red" },
     drawShape: "pen", drawColor: "black",
     textFont: "sans", textSize: "m", textColor: "#111111",
@@ -312,6 +320,7 @@
     selection: null, selBarTouch: 0, autoSelKey: "",
     search: { open: false, query: "", hits: [], index: -1, busy: false, token: 0, results: [] },
     ocr: { running: false, cancelled: false, worker: null, workerLang: null, workerCreating: null },
+    nuqta: { status: null, downloading: false, progress: null, listener: false },
     installPrompt: null, intentInFlight: null, desktopLaunch: false,
     recent: [], db: null, autoOcrTimer: null, autoSaveTimer: null,
     rendering: false, renderAgain: false,
@@ -428,6 +437,8 @@
           html += "</select>";
         } else if (f.type === "textarea") {
           html += '<textarea id="' + id + '" name="' + esc(f.name) + '" rows="' + (f.rows || 4) + '" placeholder="' + esc(f.placeholder || "") + '">' + esc(f.value || "") + "</textarea>";
+        } else if (f.type === "checkbox") {
+          html += '<input id="' + id + '" name="' + esc(f.name) + '" type="checkbox" class="form-check"' + (f.value ? " checked" : "") + " />";
         } else if (f.type === "color") {
           html += '<input id="' + id + '" name="' + esc(f.name) + '" type="color" value="' + esc(f.value || "#000000") + '">';
         } else {
@@ -811,6 +822,8 @@
   function closeTabNow(tab) {
     const idx = state.tabs.indexOf(tab);
     if (idx < 0) return;
+    if (tts.active && tts.tabId === tab.id) stopReadAloud();
+    if (autoScroll.on && autoScroll.tabId === tab.id) stopAutoScroll();
     saveProgress(tab);
     cleanupDoc(tab);
     state.tabs.splice(idx, 1);
@@ -1180,6 +1193,8 @@
     if (!tab) return;
     const prev = activeTab();
     if (prev && prev.id !== id) saveProgress(prev);
+    if (tts.active && tts.tabId !== id) stopReadAloud();
+    if (autoScroll.on && autoScroll.tabId !== id) stopAutoScroll();
     closeMenu(); closePopover(); closeSidebar(); closeNotes(); hideSelBar(true); clearNativeSelection();
     if (state.search.open) closeSearch(true);
     if (state.gesture) finishGesture(true);
@@ -2160,9 +2175,189 @@
     if (state.ocr.runningBatch) { const st = $("ocrStage"); if (st) st.textContent = "Stopping after this page…"; }
     else if ($("ocrDlg").open) $("ocrDlg").close();
   }
+  /* ------------------------------------------------------ Nuqta Arabic OCR */
+  function nuqtaAvailable() {
+    try { return isDesktop() && !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.event); } catch (e) { return false; }
+  }
+  function nuqtaInvoke(cmd, args) { return window.__TAURI__.core.invoke(cmd, args || {}); }
+  function nuqtaErrText(e) { return String((e && e.message) ? e.message : (e || "Nuqta failed.")); }
+  function nuqtaRequested() {
+    return nuqtaAvailable() && settings.ocrEngine === "nuqta" && (settings.ocrLang === "ara" || settings.ocrLang === "eng+ara");
+  }
+  function nuqtaPhaseLabel(phase, file) {
+    switch (phase) {
+      case "runtime": return "Downloading llama.cpp runtime";
+      case "model": return "Downloading Nuqta model (560 MB)";
+      case "mmproj": return "Downloading vision encoder (205 MB)";
+      case "extract": return "Unpacking llama.cpp runtime";
+      case "verify": return "Checking downloaded files";
+      case "done": return "Nuqta pack is ready";
+      case "error": return "Download failed";
+      default: return file || "Preparing download";
+    }
+  }
+  function updateNuqtaUi() {
+    const p = state.nuqta.progress; if (!p) return;
+    const txt = $("nuqtaProgText"); if (txt) txt.textContent = nuqtaPhaseLabel(p.phase, p.file);
+    const pct = clamp(Number(p.percent) || 0, 0, 100);
+    const pctEl = $("nuqtaProgPct"); if (pctEl) pctEl.textContent = Math.round(pct) + "%";
+    const fill = $("nuqtaProgFill"); if (fill) fill.style.width = pct.toFixed(1) + "%";
+    const bytes = $("nuqtaProgBytes"); if (bytes) bytes.textContent = W.fmtBytes(p.overall || 0) + " / " + W.fmtBytes(p.overall_total || 792427762) + " · keep Waraq open";
+  }
+  async function refreshNuqtaStatus() {
+    if (!nuqtaAvailable()) { state.nuqta.status = null; return null; }
+    try { state.nuqta.status = await nuqtaInvoke("nuqta_status"); } catch (e) { console.warn("nuqta_status failed", e); state.nuqta.status = null; }
+    return state.nuqta.status;
+  }
+  function refreshNuqtaSection() {
+    if (!nuqtaAvailable()) return;
+    refreshNuqtaStatus().then(() => {
+      if (state.settingsOpen && state.settingsSection === "ocr" && !state.nuqta.downloading) renderSettingsSection();
+    });
+  }
+  async function setupNuqta() {
+    if (!nuqtaAvailable() || state.nuqta.listener) return;
+    state.nuqta.listener = true;
+    try {
+      await window.__TAURI__.event.listen("nuqta-pack-progress", (ev) => {
+        const p = ev && ev.payload; if (!p) return;
+        state.nuqta.progress = p;
+        if (p.phase === "done" || p.phase === "error") {
+          state.nuqta.downloading = false;
+          refreshNuqtaStatus().then(() => { if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection(); });
+          if (p.phase === "done") toast("Nuqta Arabic OCR pack is ready.");
+          else if (p.phase === "error") toast(String(p.file || "Nuqta download failed.").slice(0, 160));
+        }
+        updateNuqtaUi();
+      });
+    } catch (e) { console.warn("Nuqta listener failed", e); }
+    await refreshNuqtaStatus();
+    if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection();
+  }
+  async function nuqtaDownloadPack() {
+    if (!nuqtaAvailable()) { toast("Nuqta Arabic OCR is available in the Windows PC app."); return; }
+    if (state.nuqta.downloading) { toast("The Nuqta pack is already downloading."); return; }
+    state.nuqta.downloading = true;
+    state.nuqta.progress = { phase: "start", file: "Starting download", percent: 0, overall: 0, overall_total: 792427762, downloaded: 0, total: 0 };
+    if (state.settingsOpen) renderSettingsSection();
+    try {
+      state.nuqta.status = await nuqtaInvoke("nuqta_download_pack");
+      toast("Nuqta Arabic OCR pack installed.");
+    } catch (e) { toast(nuqtaErrText(e).slice(0, 180)); }
+    state.nuqta.downloading = false;
+    await refreshNuqtaStatus();
+    if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection();
+  }
+  async function nuqtaLocatePack() {
+    if (!nuqtaAvailable()) { toast("Nuqta Arabic OCR is available in the Windows PC app."); return; }
+    if (state.nuqta.downloading) { toast("Wait for the download to finish first."); return; }
+    try {
+      const st = await nuqtaInvoke("nuqta_locate_pack");
+      if (st) { state.nuqta.status = st; toast("Nuqta pack folder linked."); }
+    } catch (e) { toast(nuqtaErrText(e).slice(0, 160)); }
+    if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection();
+  }
+  async function nuqtaRemovePack() {
+    if (!nuqtaAvailable()) return;
+    const ok = await W.openInfo("Remove Nuqta pack", "<p>Remove the Nuqta model and runtime from this PC? This frees about 760 MB. Tesseract OCR stays available and your documents are not changed.</p>", [{ label: "Cancel", kind: "ghost" }, { label: "Remove", kind: "danger", value: true }]);
+    if (!ok) return;
+    try { state.nuqta.status = await nuqtaInvoke("nuqta_remove_pack"); state.nuqta.progress = null; toast("Nuqta pack removed."); }
+    catch (e) { toast(nuqtaErrText(e).slice(0, 160)); }
+    if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection();
+  }
+  async function nuqtaStopEngine() {
+    if (!nuqtaAvailable()) return;
+    try { await nuqtaInvoke("nuqta_stop"); toast("Nuqta engine stopped."); } catch (e) {}
+    await refreshNuqtaStatus();
+    if (state.settingsOpen && state.settingsSection === "ocr") renderSettingsSection();
+  }
+  function mergeNuqtaLines(tessLines, nuqtaText) {
+    const rawN = String(nuqtaText || "").replace(/\r/g, "").split(/\n+/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const text = rawN.join("\n");
+    const base = (tessLines || []).filter((l) => l && l.text && String(l.text).trim()).map((l) => Object.assign({}, l));
+    if (!base.length) {
+      const n = Math.max(1, rawN.length);
+      const lh = Math.min(0.05, 0.9 / n);
+      return { lines: rawN.map((t, i) => ({ text: t, x: 0.06, y: 0.05 + i * lh, w: 0.88, h: lh * 0.82 })), text };
+    }
+    if (rawN.length === base.length) {
+      base.forEach((l, i) => { l.text = rawN[i]; });
+      return { lines: base, text };
+    }
+    const words = rawN.join(" ").split(/\s+/).filter(Boolean);
+    const weights = base.map((l) => Math.max(1, String(l.text).trim().split(/\s+/).length));
+    const total = weights.reduce((a, b) => a + b, 0) || 1;
+    const out = [];
+    let acc = 0, cursor = 0;
+    for (let i = 0; i < base.length; i++) {
+      acc += weights[i];
+      let end = i === base.length - 1 ? words.length : Math.round((acc / total) * words.length);
+      end = clamp(end, cursor, words.length);
+      const chunk = words.slice(cursor, end).join(" ");
+      cursor = end;
+      if (chunk) out.push(Object.assign({}, base[i], { text: chunk }));
+    }
+    if (!out.length) {
+      return { lines: base.map((l, i) => Object.assign({}, l, { text: rawN[Math.min(i, rawN.length - 1)] })), text };
+    }
+    return { lines: out, text };
+  }
+  async function nuqtaOcrCanvas(canvas) {
+    const maxPx = settings.nuqtaQuality === "fast" ? 1200000 : 2400000;
+    let src = canvas;
+    const area = canvas.width * canvas.height;
+    if (area > maxPx * 1.03) {
+      const k = Math.sqrt(maxPx / area);
+      const c = document.createElement("canvas");
+      c.width = Math.max(2, Math.round(canvas.width * k));
+      c.height = Math.max(2, Math.round(canvas.height * k));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(canvas, 0, 0, c.width, c.height);
+      src = c;
+    }
+    const dataUrl = src.toDataURL("image/png");
+    const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    return await nuqtaInvoke("nuqta_ocr", { imageBase64: b64, mode: settings.nuqtaMode === "bare" ? "bare" : "as-written" });
+  }
+  async function recognizePageCanvas(tab, num, canvas, silent) {
+    const wantNuqta = nuqtaRequested();
+    let tess = null, tessErr = null;
+    if (window.Tesseract) {
+      try {
+        const worker = await getOcrWorker();
+        if (state.ocr.cancelled) return null;
+        const res = await worker.recognize(canvas, {}, { blocks: true, text: true });
+        const data = (res && res.data) || {};
+        tess = { lines: extractOcrLines(data, canvas), text: String(data.text || "").trim() };
+      } catch (e) { tessErr = e; console.warn("Tesseract OCR failed", e); }
+    }
+    if (!window.Tesseract && !wantNuqta) throw new Error("The OCR engine files are missing.");
+    let nuqtaText = null, nuqtaErr = null;
+    if (wantNuqta) {
+      try {
+        if (!silent) toast("Nuqta is reading page " + num + ". This can take a minute on CPU.");
+        nuqtaText = await nuqtaOcrCanvas(canvas);
+      } catch (e) { nuqtaErr = e; console.warn("Nuqta OCR failed", e); }
+      if (state.ocr.cancelled) return null;
+    }
+    if (nuqtaText) {
+      const merged = mergeNuqtaLines(tess ? tess.lines : [], nuqtaText);
+      return { lines: merged.lines, text: merged.text, lang: "ara", engine: "nuqta", ts: Date.now() };
+    }
+    if (wantNuqta && !silent) {
+      toast(nuqtaErr ? "Nuqta was not used (" + nuqtaErrText(nuqtaErr).slice(0, 90) + "). Tesseract was used." : "Nuqta was not used. Tesseract was used.");
+    }
+    if (!tess) throw (tessErr || new Error("The OCR engine files are missing."));
+    const lines = tess.lines;
+    const fullText = String(tess.text || lines.map((l) => l.text).join("\n")).trim();
+    if (!fullText) throw new Error(wantNuqta && nuqtaErr ? "OCR failed: " + nuqtaErrText(nuqtaErr).slice(0, 120) : "No text was recognised on this page.");
+    return { lines, text: fullText, lang: settings.ocrLang, ts: Date.now() };
+  }
   async function runOcrPage(tab, num, opts) {
     const o = opts || {};
-    if (!window.Tesseract) { toast("The OCR engine files are missing."); return null; }
+    if (!window.Tesseract && !nuqtaRequested()) { toast("The OCR engine files are missing."); return null; }
     if (state.ocr.running) { if (!o.silent) toast("OCR is already running."); return null; }
     state.ocr.running = true; state.ocr.cancelled = false;
     const page = tab.pages[num - 1];
@@ -2170,14 +2365,9 @@
     try {
       const canvas = await renderPageToCanvas(tab, num, 1500);
       if (!canvas) throw new Error("Could not render page " + num + ".");
-      const worker = await getOcrWorker();
       if (state.ocr.cancelled) return null;
-      const res = await worker.recognize(canvas, {}, { blocks: true, text: true });
-      const data = (res && res.data) || {};
-      const lines = extractOcrLines(data, canvas);
-      const fullText = String(data.text || lines.map((l) => l.text).join("\n")).trim();
-      if (!fullText) throw new Error("No text was recognised on this page.");
-      const obj = { lines, text: fullText, lang: settings.ocrLang, ts: Date.now() };
+      const obj = await recognizePageCanvas(tab, num, canvas, !!o.silent);
+      if (!obj || state.ocr.cancelled) return null;
       tab.ocr[num] = obj;
       tab.textByPage[num] = { text: fullText, source: "ocr" };
       if (page) { page.ocr = obj; page.hasText = true; page.chip.hidden = true; page.el.classList.add("ocr"); renderOcrLayer(tab, page); }
@@ -2201,7 +2391,7 @@
     const tab = activeTab();
     if (!tab || !tab.pdf) { toast("Open a PDF first."); return; }
     if (state.ocr.running) { toast("OCR is already running."); return; }
-    if (!window.Tesseract) { toast("The OCR engine files are missing."); return; }
+    if (!window.Tesseract && !nuqtaRequested()) { toast("The OCR engine files are missing."); return; }
     const pending = [];
     for (let n = 1; n <= tab.numPages; n++) {
       if (tab.ocr[n]) continue;
@@ -2210,8 +2400,9 @@
     }
     if (!pending.length) { toast("Every page already has text."); return; }
     const dlg = $("ocrDlg");
+    const engineLabel = nuqtaRequested() ? "Nuqta Arabic OCR (high accuracy, slower)" : ocrLangLabel(settings.ocrLang);
     $("ocrTitle").textContent = "Recognising text";
-    $("ocrMetaText").textContent = pending.length + (pending.length === 1 ? " scanned page" : " scanned pages") + " · " + ocrLangLabel(settings.ocrLang) + " · runs offline";
+    $("ocrMetaText").textContent = pending.length + (pending.length === 1 ? " scanned page" : " scanned pages") + " · " + engineLabel + " · runs offline";
     setOcrProgress(0, "Starting OCR engine");
     state.ocr.cancelled = false; state.ocr.running = true; state.ocr.runningBatch = true;
     setOcrDialogCancel(true);
@@ -2231,21 +2422,19 @@
       };
       for (const num of pending) {
         if (state.ocr.cancelled || !tab.pdf || tab !== activeTab()) break;
-        $("ocrMetaText").textContent = "Page " + (done + 1) + " of " + pending.length + " · " + ocrLangLabel(settings.ocrLang);
+        const useNuqta = nuqtaRequested();
+        $("ocrMetaText").textContent = "Page " + (done + 1) + " of " + pending.length + " · " + (useNuqta ? "Nuqta Arabic OCR" : ocrLangLabel(settings.ocrLang));
         setOcrProgress(done / pending.length, "Rendering page " + num);
         const page = tab.pages[num - 1];
         if (page) setChipBusy(page, true);
         try {
           const canvas = await renderPageToCanvas(tab, num, 1500);
-          if (!state.ocr.worker) throw new Error("OCR engine stopped.");
-          const res = await state.ocr.worker.recognize(canvas, {}, { blocks: true, text: true });
-          const data = (res && res.data) || {};
-          const lines = extractOcrLines(data, canvas);
-          const fullText = String(data.text || lines.map((l) => l.text).join("\n")).trim();
-          if (fullText) {
-            const obj = { lines, text: fullText, lang: settings.ocrLang, ts: Date.now() };
+          if (!canvas) throw new Error("Could not render page " + num + ".");
+          if (useNuqta) setOcrProgress((done + 0.15) / pending.length, "Reading page " + num + " with Nuqta (this can take a minute)");
+          const obj = await recognizePageCanvas(tab, num, canvas, true);
+          if (obj && obj.text) {
             tab.ocr[num] = obj;
-            tab.textByPage[num] = { text: fullText, source: "ocr" };
+            tab.textByPage[num] = { text: obj.text, source: "ocr" };
             if (page) { page.ocr = obj; page.hasText = true; page.chip.hidden = true; page.el.classList.add("ocr"); renderOcrLayer(tab, page); }
             okCount++;
           }
@@ -2281,11 +2470,291 @@
     if (page.hasText === false && !tab.ocr[page.num]) queueAutoOcrAll(tab);
   }
 
+  /* ------------------------------------------------------------ read aloud */
+  const tts = { active: false, paused: false, sentences: [], idx: 0, page: 1, tabId: null, rate: 1, voiceURI: "", token: 0, timer: 0, warnedNoArabic: false };
+  function ttsSupported() { return typeof window.speechSynthesis !== "undefined" && typeof window.SpeechSynthesisUtterance !== "undefined"; }
+  function isArabicText(s) { return /[\u0600-\u06FF]/.test(s || ""); }
+  function splitForSpeech(text) {
+    const clean = String(text || "").replace(/\r/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    if (!clean) return [];
+    const parts = clean.split(/(?<=[.!?؟؛۔])\s+|\n+/);
+    const out = [];
+    for (const raw of parts) {
+      let s = raw.replace(/\s+/g, " ").trim();
+      if (!s) continue;
+      while (s.length > 260) {
+        let cut = -1;
+        for (const ch of ["،", ",", "؛", ";", ":"]) {
+          const p = s.lastIndexOf(ch, 240);
+          if (p > 60 && p > cut) cut = p;
+        }
+        if (cut < 0) cut = s.lastIndexOf(" ", 240);
+        if (cut < 40) cut = 240;
+        out.push(s.slice(0, cut + 1).trim());
+        s = s.slice(cut + 1).trim();
+      }
+      if (s) out.push(s);
+    }
+    return out;
+  }
+  function ttsVoiceList() { if (!ttsSupported()) return []; try { return window.speechSynthesis.getVoices() || []; } catch (e) { return []; } }
+  function populateTtsVoices() {
+    const sel = $("ttsVoice"); if (!sel) return;
+    const voices = ttsVoiceList();
+    sel.innerHTML = "";
+    const auto = document.createElement("option"); auto.value = ""; auto.textContent = "Auto voice"; sel.appendChild(auto);
+    const sorted = voices.slice().sort((a, b) => String(a.lang || "").localeCompare(String(b.lang || "")) || String(a.name || "").localeCompare(String(b.name || "")));
+    for (const v of sorted) {
+      const o = document.createElement("option");
+      o.value = v.voiceURI || v.name || "";
+      o.textContent = (v.name || "Voice") + " (" + (v.lang || "?") + ")";
+      sel.appendChild(o);
+    }
+    if (tts.voiceURI && Array.from(sel.options).some((o) => o.value === tts.voiceURI)) sel.value = tts.voiceURI;
+  }
+  function pickTtsVoice(text) {
+    const voices = ttsVoiceList();
+    if (tts.voiceURI) { const v = voices.find((x) => (x.voiceURI || x.name || "") === tts.voiceURI); if (v) return v; }
+    const ar = voices.find((v) => /^ar/i.test(v.lang || ""));
+    const en = voices.find((v) => /^en/i.test(v.lang || ""));
+    return isArabicText(text) ? (ar || null) : (en || null);
+  }
+  function setTtsNow(text) { const n = $("ttsNow"); if (n) n.textContent = text || ""; }
+  function updateTtsUi() {
+    const bar = $("ttsBar"); if (!bar) return;
+    bar.hidden = !tts.active;
+    document.body.classList.toggle("tts-on", tts.active);
+    const tab = activeTab();
+    const title = $("ttsTitle"), play = $("ttsPlay");
+    if (title) title.textContent = "Read aloud" + (tab && tts.active ? " · page " + tts.page + " of " + tab.numPages : "");
+    if (play) {
+      play.setAttribute("aria-label", tts.paused ? "Resume reading" : "Pause reading");
+      play.title = tts.paused ? "Resume" : "Pause";
+      play.innerHTML = icon(tts.paused ? "play" : "pause", 16);
+    }
+    if (tts.active) setTtsNow(tts.paused ? "Paused" : (tts.sentences[tts.idx] || ""));
+  }
+  function ttsSpeakCurrent() {
+    if (!tts.active) return;
+    if (!ttsSupported()) { toast("Read aloud is not available here."); stopReadAloud(); return; }
+    const text = tts.sentences[tts.idx];
+    if (!text) { ttsAdvancePage(); return; }
+    const token = ++tts.token;
+    const u = new SpeechSynthesisUtterance(text);
+    const isAr = isArabicText(text);
+    const v = pickTtsVoice(text);
+    if (v) { u.voice = v; u.lang = v.lang || (isAr ? "ar-SA" : "en-US"); }
+    else u.lang = isAr ? "ar-SA" : "en-US";
+    if (isAr && !tts.warnedNoArabic) {
+      const voices = ttsVoiceList();
+      if (voices.length && !voices.some((x) => /^ar/i.test(x.lang || ""))) {
+        tts.warnedNoArabic = true;
+        toast("No Arabic voice is installed. Add one in Windows Settings › Time & language › Speech for the best sound.");
+      }
+    }
+    u.rate = clamp(tts.rate, 0.5, 2); u.pitch = 1; u.volume = 1;
+    u.onstart = () => { if (tts.active && token === tts.token) { tts.paused = false; updateTtsUi(); } };
+    u.onend = () => {
+      if (!tts.active || token !== tts.token) return;
+      tts.idx++;
+      if (tts.idx >= tts.sentences.length) ttsAdvancePage();
+      else ttsSpeakCurrent();
+    };
+    u.onerror = (ev) => {
+      if (!tts.active || token !== tts.token) return;
+      const err = ev && ev.error;
+      if (err === "interrupted" || err === "canceled") return;
+      console.warn("Speech error", err);
+      if (!tts._errToast) { tts._errToast = true; toast("Read aloud could not use a speech voice. Try another voice in the bar."); }
+      tts.paused = false; updateTtsUi();
+    };
+    tts.paused = false;
+    updateTtsUi();
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    clearTimeout(tts.timer);
+    tts.timer = setTimeout(() => {
+      if (!tts.active || token !== tts.token) return;
+      try { window.speechSynthesis.speak(u); } catch (e) { toast("Read aloud failed: " + ((e && e.message) || e)); stopReadAloud(); }
+    }, 40);
+  }
+  async function ttsTextForPage(tab, num) {
+    try { const info = await W.loadPageText(tab, num); if (info && info.text) return info.text; } catch (e) {}
+    const ocr = tab.ocr && tab.ocr[num];
+    return ocr && ocr.text ? ocr.text : "";
+  }
+  function ttsBeginPage(tab, num, text) {
+    tts.page = num; tts.idx = 0;
+    tts.sentences = splitForSpeech(text);
+    if (!tts.sentences.length) { ttsAdvancePage(); return; }
+    updateTtsUi();
+    ttsSpeakCurrent();
+  }
+  async function startReadAloud() {
+    const tab = activeTab(); if (!tab || !tab.pdf) { toast("Open a PDF first."); return; }
+    if (!ttsSupported()) { toast("Read aloud is not available in this browser."); return; }
+    if (autoScroll.on) stopAutoScroll();
+    const start = clamp(tab.currentPage || 1, 1, tab.numPages);
+    tts.active = true; tts.paused = false; tts.tabId = tab.id; tts.page = start; tts.sentences = []; tts.idx = 0; tts.token++;
+    tts._errToast = false;
+    populateTtsVoices();
+    updateTtsUi();
+    setTtsNow("Looking for text…");
+    const token = tts.token;
+    for (let n = start; n <= tab.numPages; n++) {
+      const text = await ttsTextForPage(tab, n);
+      if (!tts.active || token !== tts.token || activeTab() !== tab) return;
+      if (text && splitForSpeech(text).length) {
+        if (n !== start) jumpToPage(n, { smooth: false });
+        ttsBeginPage(tab, n, text);
+        return;
+      }
+    }
+    toast(start === tab.numPages ? "No text on this page. Run OCR for scanned pages first." : "No text was found on this page or the next pages. Run OCR for scanned pages first.");
+    stopReadAloud();
+  }
+  async function ttsAdvancePage() {
+    if (!tts.active) return;
+    const tab = activeTab();
+    if (!tab || tab.id !== tts.tabId) { stopReadAloud(); return; }
+    const token = ++tts.token;
+    setTtsNow("Finding next page…");
+    for (let n = tts.page + 1; n <= tab.numPages; n++) {
+      const text = await ttsTextForPage(tab, n);
+      if (!tts.active || token !== tts.token) return;
+      const sentences = splitForSpeech(text);
+      if (sentences.length) {
+        jumpToPage(n, { smooth: false });
+        tts.page = n; tts.idx = 0; tts.sentences = sentences;
+        updateTtsUi();
+        ttsSpeakCurrent();
+        return;
+      }
+    }
+    stopReadAloud();
+    toast("Finished reading.");
+  }
+  function stopReadAloud() {
+    tts.active = false; tts.paused = false; tts.token++;
+    clearTimeout(tts.timer); tts.timer = 0;
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    tts.sentences = []; tts.idx = 0;
+    updateTtsUi();
+  }
+  function toggleReadAloud() { if (tts.active) stopReadAloud(); else startReadAloud(); }
+  function ttsPauseResume() {
+    if (!tts.active || !ttsSupported()) return;
+    try {
+      if (tts.paused) { window.speechSynthesis.resume(); tts.paused = false; }
+      else if (window.speechSynthesis.speaking) { window.speechSynthesis.pause(); tts.paused = true; }
+      else { tts.paused = false; ttsSpeakCurrent(); }
+    } catch (e) {}
+    updateTtsUi();
+  }
+  function ttsSeek(dir) {
+    if (!tts.active) return;
+    if (tts.paused) { try { window.speechSynthesis.resume(); } catch (e) {} tts.paused = false; }
+    const n = tts.idx + dir;
+    if (n < 0) { toast("Already at the start of this page."); return; }
+    if (n >= tts.sentences.length) { tts.idx = tts.sentences.length; ttsAdvancePage(); return; }
+    tts.idx = n;
+    ttsSpeakCurrent();
+  }
+  function initTts() {
+    if (!ttsSupported()) return;
+    populateTtsVoices();
+    try { window.speechSynthesis.addEventListener("voiceschanged", populateTtsVoices); } catch (e) {
+      try { window.speechSynthesis.onvoiceschanged = populateTtsVoices; } catch (e2) {}
+    }
+    const play = $("ttsPlay"); if (play) play.addEventListener("click", ttsPauseResume);
+    const stop = $("ttsStop"); if (stop) stop.addEventListener("click", stopReadAloud);
+    const prev = $("ttsPrev"); if (prev) prev.addEventListener("click", () => ttsSeek(-1));
+    const next = $("ttsNext"); if (next) next.addEventListener("click", () => ttsSeek(1));
+    const rate = $("ttsRate"); if (rate) rate.addEventListener("change", () => {
+      tts.rate = parseFloat(rate.value) || 1;
+      if (tts.active) ttsSpeakCurrent();
+    });
+    const voice = $("ttsVoice"); if (voice) voice.addEventListener("change", () => {
+      tts.voiceURI = voice.value;
+      if (tts.active) ttsSpeakCurrent();
+    });
+  }
+
+  /* ------------------------------------------------------------ auto-scroll */
+  const autoScroll = { on: false, raf: 0, last: 0, tabId: null, pos: 0 };
+  const AUTOSCROLL_SPEEDS = { slow: 22, medium: 45, fast: 85 };
+  function autoScrollSpeed() { return AUTOSCROLL_SPEEDS[settings.autoScrollSpeed] || 45; }
+  function autoScrollStep(ts) {
+    if (!autoScroll.on) return;
+    const tab = activeTab();
+    if (!tab || tab.id !== autoScroll.tabId) { stopAutoScroll(); return; }
+    if (!autoScroll.last) { autoScroll.last = ts; autoScroll.pos = viewer.scrollTop; }
+    const dt = Math.min(0.1, Math.max(0, (ts - autoScroll.last) / 1000));
+    autoScroll.last = ts;
+    const max = Math.max(0, viewer.scrollHeight - viewer.clientHeight);
+    autoScroll.pos = Math.min(max, autoScroll.pos + autoScrollSpeed() * dt);
+    viewer.scrollTop = autoScroll.pos;
+    if (autoScroll.pos >= max - 0.5) {
+      stopAutoScroll();
+      toast("Reached the end of the document.");
+      return;
+    }
+    autoScroll.raf = requestAnimationFrame(autoScrollStep);
+  }
+  function stopAutoScroll() {
+    if (autoScroll.raf) cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = 0; autoScroll.on = false; autoScroll.last = 0; autoScroll.pos = 0;
+  }
+  function startAutoScroll() {
+    const tab = activeTab(); if (!tab || !tab.pdf) { toast("Open a PDF first."); return; }
+    const max = viewer.scrollHeight - viewer.clientHeight;
+    if (max <= 1) { toast("This page fits on the screen. Nothing to scroll."); return; }
+    if (tts.active) stopReadAloud();
+    autoScroll.on = true; autoScroll.last = 0; autoScroll.tabId = tab.id; autoScroll.pos = viewer.scrollTop;
+    cancelAnimationFrame(autoScroll.raf);
+    autoScroll.raf = requestAnimationFrame(autoScrollStep);
+    const label = settings.autoScrollSpeed === "slow" ? "slow" : settings.autoScrollSpeed === "fast" ? "fast" : "medium";
+    toast("Auto-scroll on (" + label + "). Scroll or press Esc to stop.");
+  }
+  function toggleAutoScroll() { if (!autoScroll.on) startAutoScroll(); else { stopAutoScroll(); toast("Auto-scroll off."); } }
+
   /* -------------------------------------------------------- signature pad */
-  const sigState = { dpr: 1, strokes: [], drawing: false, pointerId: null };
+  const SIG_FONTS = {
+    cursive: { style: "italic", weight: "600", family: '"Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive' },
+    serif: { style: "italic", weight: "600", family: 'Georgia, "Times New Roman", serif' },
+    sans: { style: "normal", weight: "600", family: '"Segoe UI", Arial, sans-serif' },
+  };
+  const sigState = { dpr: 1, strokes: [], drawing: false, pointerId: null, mode: "draw", imageDataUrl: null, imageAspect: 3, typeFont: "cursive", typeDataUrl: null, typeAspect: 3 };
+  function sigFontCss(size) {
+    const f = SIG_FONTS[sigState.typeFont] || SIG_FONTS.cursive;
+    return f.style + " " + f.weight + " " + size + "px " + f.family;
+  }
+  function measureSigText(text, size) {
+    const c = document.createElement("canvas").getContext("2d");
+    c.font = sigFontCss(size);
+    return c.measureText(text).width;
+  }
+  function setSigMode(mode) {
+    sigState.mode = mode === "type" || mode === "image" ? mode : "draw";
+    const dlg = $("sigDlg"); if (!dlg) return;
+    dlg.querySelectorAll("[data-sigtab]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.sigtab === sigState.mode ? "true" : "false"));
+    dlg.querySelectorAll("[data-sigpane]").forEach((p) => { p.hidden = p.dataset.sigpane !== sigState.mode; });
+    const hint = $("sigHint");
+    if (hint) hint.textContent = sigState.mode === "draw" ? "Sign below with your finger, mouse or a stylus." : sigState.mode === "type" ? "Type your name and choose a style. The signature is drawn on this device." : "Choose a PNG or JPEG image of your signature. Near-white background is removed automatically.";
+    const clearBtn = $("sigClear");
+    if (clearBtn) clearBtn.textContent = sigState.mode === "draw" ? "Clear" : sigState.mode === "type" ? "Clear name" : "Remove image";
+    const saveBtn = $("sigSave"); if (saveBtn) saveBtn.textContent = sigState.mode === "draw" ? "Use signature" : "Save signature";
+    if (sigState.mode === "draw") requestAnimationFrame(setupSigCanvas);
+    if (sigState.mode === "type") renderTypedSignature();
+  }
   function openSigDialog() {
     const dlg = $("sigDlg");
     sigState.strokes = []; sigState.drawing = false; sigState.pointerId = null;
+    sigState.imageDataUrl = null; sigState.imageAspect = 3;
+    sigState.typeFont = "cursive"; sigState.typeDataUrl = null; sigState.typeAspect = 3;
+    const nameEl = $("sigTypeName"); if (nameEl) nameEl.value = "";
+    const fontEl = $("sigTypeFont"); if (fontEl) fontEl.value = "cursive";
+    const prev = $("sigImagePreview"); if (prev) { prev.hidden = true; prev.removeAttribute("src"); }
+    setSigMode("draw");
     dlg.showModal();
     requestAnimationFrame(setupSigCanvas);
   }
@@ -2349,7 +2818,116 @@
     if (e.cancelable) e.preventDefault();
   }
   function onSigUp(e) { if (e.pointerId === sigState.pointerId) { sigState.drawing = false; sigState.pointerId = null; } }
+  function renderTypedSignature() {
+    const input = $("sigTypeName");
+    const text = String((input && input.value) || "").replace(/\s+/g, " ").trim();
+    const pv = $("sigTypePreview");
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let pctx = null;
+    if (pv) {
+      const r = pv.getBoundingClientRect();
+      pv.width = Math.max(2, Math.round((r.width || 320) * dpr));
+      pv.height = Math.max(2, Math.round((r.height || 150) * dpr));
+      pctx = pv.getContext("2d");
+      pctx.clearRect(0, 0, pv.width, pv.height);
+    }
+    if (!text) {
+      sigState.typeDataUrl = null;
+      if (pctx && pv) {
+        pctx.fillStyle = "rgba(120,120,128,0.55)"; pctx.textAlign = "center"; pctx.textBaseline = "middle";
+        pctx.font = "500 " + Math.round(14 * dpr) + 'px "Segoe UI", system-ui, sans-serif';
+        pctx.fillText("Type your name to see the signature", pv.width / 2, pv.height / 2);
+      }
+      return;
+    }
+    const base = 104, maxW = 840, padX = 28, padY = 22, S = 2;
+    const tw0 = measureSigText(text, base);
+    const fs = tw0 > maxW ? Math.max(42, Math.floor(base * maxW / tw0)) : base;
+    const tw = measureSigText(text, fs);
+    const wCss = Math.ceil(tw + padX * 2), hCss = Math.ceil(fs * 1.35 + padY * 2);
+    const c = document.createElement("canvas");
+    c.width = Math.ceil(wCss * S); c.height = Math.ceil(hCss * S);
+    const ctx = c.getContext("2d"); ctx.scale(S, S);
+    ctx.font = sigFontCss(fs); ctx.fillStyle = "#101010"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(text, padX, hCss / 2);
+    sigState.typeDataUrl = c.toDataURL("image/png");
+    sigState.typeAspect = c.width / c.height;
+    if (pctx && pv) {
+      let fdev = Math.min(pv.height * 0.5, 78 * dpr);
+      pctx.font = sigFontCss(fdev);
+      const pw = pctx.measureText(text).width;
+      if (pw > pv.width * 0.88) fdev = Math.max(8, fdev * (pv.width * 0.88) / pw);
+      pctx.font = sigFontCss(fdev);
+      pctx.fillStyle = "#101010"; pctx.textAlign = "center"; pctx.textBaseline = "middle";
+      pctx.fillText(text, pv.width / 2, pv.height / 2);
+    }
+  }
+  async function loadSignatureImage(file) {
+    try {
+      const asset = await W.fileToImage(file);
+      const srcUrl = "data:" + asset.mime + ";base64," + W.bytesToBase64(asset.bytes);
+      const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = srcUrl; });
+      const iw = img.naturalWidth || asset.width || 1, ih = img.naturalHeight || asset.height || 1;
+      const sc = Math.min(1, 1400 / Math.max(iw, ih));
+      const w = Math.max(2, Math.round(iw * sc)), h = Math.max(2, Math.round(ih * sc));
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, w, h);
+      const id = ctx.getImageData(0, 0, w, h);
+      const d = id.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (lum > 226 && sat < 28) { d[i + 3] = 0; }
+        else if (lum < 150) { d[i] = 16; d[i + 1] = 16; d[i + 2] = 16; d[i + 3] = 255; }
+        else { d[i] = 16; d[i + 1] = 16; d[i + 2] = 16; d[i + 3] = Math.min(255, Math.round((255 - lum) * 4.2)); }
+      }
+      ctx.putImageData(id, 0, 0);
+      let minX = w, minY = h, maxX = -1, maxY = -1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] > 28) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+      }
+      let out = c;
+      if (maxX >= minX) {
+        const pad = 10;
+        const cx = Math.max(0, minX - pad), cy = Math.max(0, minY - pad);
+        const cw = Math.min(w - cx, maxX - minX + 1 + pad * 2), ch = Math.min(h - cy, maxY - minY + 1 + pad * 2);
+        out = document.createElement("canvas"); out.width = cw; out.height = ch;
+        out.getContext("2d").drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
+      }
+      return { dataUrl: out.toDataURL("image/png"), aspect: out.width / out.height };
+    } catch (e) {
+      console.warn("Signature image failed", e);
+      toast("Could not read that image. Choose a PNG or JPEG file.");
+      return null;
+    }
+  }
+  function addSignatureRecord(dataUrl, aspect) {
+    const sig = { id: uid(), dataUrl, aspect: aspect || 3, ts: Date.now() };
+    settings.signatures.push(sig);
+    if (settings.signatures.length > 6) settings.signatures = settings.signatures.slice(-6);
+    settings.activeSig = sig.id;
+    saveSettings();
+    closeSigDialog();
+    if (state.settingsOpen) renderSettingsSection();
+    setTool("sign", true);
+    toast("Signature saved. Tap the page to place it.");
+  }
   function saveSignature() {
+    if (sigState.mode === "type") {
+      const input = $("sigTypeName");
+      const text = String((input && input.value) || "").trim();
+      if (!text) { toast("Type your name first."); return; }
+      renderTypedSignature();
+      if (!sigState.typeDataUrl) { toast("Type your name first."); return; }
+      addSignatureRecord(sigState.typeDataUrl, sigState.typeAspect || 3);
+      return;
+    }
+    if (sigState.mode === "image") {
+      if (!sigState.imageDataUrl) { toast("Choose an image of your signature first."); return; }
+      addSignatureRecord(sigState.imageDataUrl, sigState.imageAspect || 3);
+      return;
+    }
     const valid = sigState.strokes.filter((st) => st.length >= 1);
     const ink = valid.some((st) => st.length >= 2);
     if (!ink) { toast("Sign in the box first."); return; }
@@ -2370,15 +2948,7 @@
       for (let i = 1; i < st.length; i++) ctx.lineTo(X(st[i]), Y(st[i]));
       ctx.stroke();
     }
-    const sig = { id: uid(), dataUrl: c.toDataURL("image/png"), aspect: c.width / c.height, ts: Date.now() };
-    settings.signatures.push(sig);
-    if (settings.signatures.length > 6) settings.signatures = settings.signatures.slice(-6);
-    settings.activeSig = sig.id;
-    saveSettings();
-    closeSigDialog();
-    if (state.settingsOpen) renderSettingsSection();
-    setTool("sign", true);
-    toast("Signature saved. Tap the page to place it.");
+    addSignatureRecord(c.toDataURL("image/png"), c.width / c.height);
   }
 
   /* --------------------------------------------------- place image on page */
@@ -3183,17 +3753,39 @@
 
     /* signature dialog */
     const sigDlg = $("sigDlg");
-    $("sigClear").addEventListener("click", () => { sigState.strokes = []; sigState.drawing = false; paintSigCanvas(); });
+    $("sigClear").addEventListener("click", () => {
+      if (sigState.mode === "draw") { sigState.strokes = []; sigState.drawing = false; paintSigCanvas(); }
+      else if (sigState.mode === "type") { const n = $("sigTypeName"); if (n) { n.value = ""; n.focus(); } renderTypedSignature(); }
+      else { sigState.imageDataUrl = null; const p = $("sigImagePreview"); if (p) { p.hidden = true; p.removeAttribute("src"); } }
+    });
     $("sigCancel").addEventListener("click", closeSigDialog);
     $("sigClose").addEventListener("click", closeSigDialog);
     $("sigSave").addEventListener("click", saveSignature);
     sigDlg.addEventListener("cancel", (e) => { e.preventDefault(); closeSigDialog(); });
     sigDlg.addEventListener("click", (e) => { if (e.target === sigDlg) closeSigDialog(); });
+    sigDlg.querySelectorAll("[data-sigtab]").forEach((b) => b.addEventListener("click", () => setSigMode(b.dataset.sigtab)));
+    const sigTypeName = $("sigTypeName");
+    if (sigTypeName) sigTypeName.addEventListener("input", () => { sigState.typeDataUrl = null; renderTypedSignature(); });
+    const sigTypeFont = $("sigTypeFont");
+    if (sigTypeFont) sigTypeFont.addEventListener("change", () => { sigState.typeFont = sigTypeFont.value || "cursive"; sigState.typeDataUrl = null; renderTypedSignature(); });
+    const sigImagePick = $("sigImagePick");
+    if (sigImagePick) sigImagePick.addEventListener("click", async () => {
+      const files = await W.pickFiles({ accept: "image/*", multiple: false });
+      if (!files || !files.length) return;
+      const res = await loadSignatureImage(files[0]);
+      if (!res) return;
+      sigState.imageDataUrl = res.dataUrl; sigState.imageAspect = res.aspect;
+      const prev = $("sigImagePreview"); if (prev) { prev.src = res.dataUrl; prev.hidden = false; }
+    });
     const sigCanvas = $("sigCanvas");
     sigCanvas.addEventListener("pointerdown", onSigDown);
     sigCanvas.addEventListener("pointermove", onSigMove);
     sigCanvas.addEventListener("pointerup", onSigUp);
     sigCanvas.addEventListener("pointercancel", onSigUp);
+
+    /* read aloud + auto-scroll */
+    initTts();
+    ["wheel", "touchstart"].forEach((ev) => viewer.addEventListener(ev, () => { if (autoScroll.on) stopAutoScroll(); }, { passive: true }));
 
     /* global keys */
     document.addEventListener("keydown", onKeyDown);
@@ -3247,8 +3839,8 @@
   function openSigOptionsDialog() {
     const sigs = settings.signatures || [];
     const html = sigs.length
-      ? "<p>Choose a saved signature to place on a page, or draw a new one.</p><div class=\"sig-list\">" + sigs.map((s, i) => '<div class=\"sig-row\"><img src=\"' + s.dataUrl + '\" alt=\"Signature ' + (i + 1) + '\"><button type=\"button\" class=\"btn sm\" data-sig=\"' + s.id + '\">Use</button><button type=\"button\" class=\"btn sm danger\" data-sigdel=\"' + s.id + '\">Delete</button></div>').join("") + "</div>"
-      : "<p>No saved signatures yet. Create one by signing with your finger or a stylus.</p>";
+      ? "<p>Choose a saved signature to place on a page, or create a new one.</p><div class=\"sig-list\">" + sigs.map((s, i) => '<div class=\"sig-row\"><img src=\"' + s.dataUrl + '\" alt=\"Signature ' + (i + 1) + '\"><button type=\"button\" class=\"btn sm\" data-sig=\"' + s.id + '\">Use</button><button type=\"button\" class=\"btn sm danger\" data-sigdel=\"' + s.id + '\">Delete</button></div>').join("") + "</div>"
+      : "<p>No saved signatures yet. Create one by drawing, typing your name or uploading an image.</p>";
     W.openInfo("Signatures", html, [
       { label: "Create signature…", kind: "ghost" },
       { label: "Close", kind: "primary" },
@@ -3297,6 +3889,13 @@
     "filter-outline": () => openSidebar("outline"),
     "create-signature": openSigDialog,
     "open-signatures": openSigOptionsDialog,
+    "fill-form": () => { if (W.fillFormFields) W.fillFormFields(); },
+    "read-aloud": toggleReadAloud,
+    "auto-scroll": toggleAutoScroll,
+    "nuqta-download": nuqtaDownloadPack,
+    "nuqta-locate": nuqtaLocatePack,
+    "nuqta-remove": nuqtaRemovePack,
+    "nuqta-stop": nuqtaStopEngine,
     "set-stamp": (text) => { settings.stamp = text; saveSettings(); setTool("stamp", true); },
     "tool-highlight": () => setTool("highlight", true),
     "tool-underline": () => setTool("underline", true),
@@ -3383,6 +3982,8 @@
       ] },
       { label: "View", icon: "appearance", children: [
         { label: "Reading mode", icon: "read", state: () => !!state.reading, cmd: "reading-mode" },
+        { label: "Read aloud", icon: "sounds", key: "Ctrl+Shift+L", state: () => tts.active, cmd: "read-aloud" },
+        { label: "Auto-scroll", icon: "scrollDown", key: "Ctrl+Shift+U", state: () => autoScroll.on, cmd: "auto-scroll" },
         { label: "Use dark pages", icon: "grey", state: () => paperNow() === "dark", cmd: "use-dark-pages" },
         { label: "Page appearance", icon: "page", children: PAGE_APPEARANCES.map((p) => ({ label: p.label, icon: "page", state: () => settings.pageAppearance === p.id, cmd: "page-appearance", arg: p.id })) },
         { label: "Present", icon: "present", cmd: "present" },
@@ -3454,6 +4055,7 @@
         { label: "Generate outline from headings", icon: "outline", cmd: "generate-outline-headings" },
       ] },
       { label: "Tools", icon: "tools", children: [
+        { label: "Fill form fields…", icon: "form", cmd: "fill-form" },
         { label: "Recognise all pages", icon: "ocr", cmd: "ocr-all" },
         { label: "Sign", icon: "sign", children: [
           { label: "Create signature…", icon: "sign", cmd: "create-signature" },
@@ -3558,6 +4160,8 @@
     const pageN = tab.currentPage || 1;
     const items = [
       { label: "All tools…", icon: "allTools", onClick: () => setTimeout(() => runCmd("all-tools"), 10) },
+      { label: "Read aloud", icon: "sounds", checked: tts.active, onClick: () => setTimeout(() => runCmd("read-aloud"), 10) },
+      { label: "Auto-scroll", icon: "scrollDown", checked: autoScroll.on, onClick: () => setTimeout(() => runCmd("auto-scroll"), 10) },
       { label: "Use dark pages", icon: "grey", checked: resolvedPaper() === "dark", onClick: toggleDarkPages },
       { head: "Page appearance" },
     ];
@@ -3577,6 +4181,7 @@
     items.push({ label: "Add image…", icon: "img", onClick: () => setTimeout(() => runCmd("add-image"), 10) });
     items.push({ label: "Measure", icon: "ruler", checked: state.tool === "measure", onClick: () => setTool("measure", true) });
     items.push({ head: "Document" });
+    items.push({ label: "Fill form fields…", icon: "form", onClick: () => setTimeout(() => runCmd("fill-form"), 10) });
     items.push({ label: "Reduce file size…", icon: "reduce", onClick: () => setTimeout(() => runCmd("reduce"), 10) });
     items.push({ label: "Encrypt…", icon: "lock", onClick: () => setTimeout(() => runCmd("encrypt"), 10) });
     items.push({ label: "Flatten forms and markup…", icon: "flatten", onClick: () => setTimeout(() => runCmd("flatten"), 10) });
@@ -3645,6 +4250,9 @@
     { id: "sidebar-outline", label: "Show outline and bookmarks", icon: "outline", group: "View" },
     { id: "notes-show", label: "Show notes", icon: "notes", group: "View" },
     { id: "add-bookmark", label: "Add bookmark", icon: "bookmark", group: "Pages" },
+    { id: "fill-form", label: "Fill form fields…", icon: "form", group: "Tools" },
+    { id: "read-aloud", label: "Read aloud", icon: "sounds", group: "View", key: "Ctrl+Shift+L" },
+    { id: "auto-scroll", label: "Auto-scroll", icon: "scrollDown", group: "View", key: "Ctrl+Shift+U" },
     { id: "create-signature", label: "Create signature…", icon: "sign", group: "Tools" },
     { id: "open-tools", label: "All tools…", icon: "allTools", group: "View" },
     { id: "settings", label: "Settings…", icon: "settings", group: "App", key: "Ctrl+," },
@@ -3710,25 +4318,25 @@
       ["Fit width / fit page", "Ctrl + 1 / Ctrl + 0"], ["Next / previous page", "Page Down / Page Up"],
       ["First / last page", "Home / End"], ["Turn pages with arrows", "← / →"], ["All commands", "Ctrl + Shift + P"],
       ["Redact", "Ctrl + Shift + R"], ["Insert from file", "Ctrl + Shift + I"], ["Measure", "Alt + Shift + M"],
-      ["Properties", "Alt + Enter"], ["Settings", "Ctrl + ,"], ["Close menu, panel or tool", "Esc"],
+      ["Properties", "Alt + Enter"], ["Read aloud", "Ctrl + Shift + L"], ["Auto-scroll", "Ctrl + Shift + U"], ["Settings", "Ctrl + ,"], ["Close menu, panel or tool", "Esc"],
     ];
     const html = '<div class="shortcut-table">' + rows.map((r) => "<span>" + esc(r[0]) + "</span><kbd>" + esc(r[1]) + "</kbd>").join("") + '</div><p style="margin-top:12px">On a phone, every tool is also in the toolbar, the More menu and All tools. Turn page turning with arrow keys on or off in Settings → General.</p>';
     W.openInfo("Keyboard shortcuts", html);
   }
   function showWhatsNew() {
-    const html = '<div class="about-hero"><img src="icons/logo.svg" alt=""><h3>Waraq ' + APP_VERSION + '</h3><p>PDF editor rebuilt for Android</p></div>' +
+    const html = '<div class="about-hero"><img src="icons/logo.svg" alt=""><h3>Waraq ' + APP_VERSION + '</h3><p>Offline PDF reader and editor for Windows, Android and the web</p></div>' +
       '<div class="credit-list">' +
-      '<p><b>New look.</b> Tab bar, toolbar, sidebar, start screen and dark theme modelled on a desktop PDF editor, made for touch.</p>' +
-      '<p><b>Mark up PDFs.</b> Highlight, underline, strike-through, notes, pen and shapes, text boxes, signatures and stamps. Everything is written into the PDF when you save or share.</p>' +
-      '<p><b>Real tools.</b> Merge, split, extract, rotate, crop, resize, arrange on sheets, booklets, page numbers, headers and footers, watermarks, greyscale, flatten, metadata and more.</p>' +
-      '<p><b>Export anything.</b> Text, Markdown, Word, Excel, CSV, page images, markup summary PDF and print-ready copies.</p>' +
-      '<p><b>Search that understands OCR.</b> Offline English + Arabic OCR, then find, select and copy the text.</p>' +
-      '<p><b>Settings.</b> Light, dark, system and ten theme colours, page appearance, OCR language, signatures, stamps and more.</p>' +
+      '<p><b>Nuqta Arabic OCR (PC).</b> A new optional offline Arabic engine reads scanned Arabic books with vowel marks. It is a separate ~760 MB download, so the app stays small. Tesseract remains bundled and is the automatic fallback.</p>' +
+      '<p><b>Read aloud.</b> View › Read aloud (Ctrl+Shift+L) speaks the page with your system voices, shows the sentence in a bar and turns pages automatically. It reads OCR text too.</p>' +
+      '<p><b>Fill form fields.</b> Complete PDF text fields, tick boxes and pick options, with an optional flatten step.</p>' +
+      '<p><b>Better signatures.</b> Draw, type your name or upload an image of your signature; the white background is removed automatically.</p>' +
+      '<p><b>Auto-scroll.</b> Hands-free reading with three speeds (Ctrl+Shift+U).</p>' +
+      '<p><b>Everything from 3.0.</b> Markups, signatures, stamps, 51 PDF tools, OCR, exports and a full offline reader.</p>' +
       '</div>';
     W.openInfo("What's new", html);
   }
   function showAbout() {
-    const credits = '<div class="credit-list"><p><b>pdf.js</b> (Apache-2.0) renders pages and text layers.</p><p><b>pdf-lib</b> (MIT) writes markups and edits PDF files.</p><p><b>Tesseract.js</b> (Apache-2.0) with the <b>eng</b> and <b>ara</b> trained models (Apache-2.0) reads scanned pages.</p><p>Everything runs on this device. Waraq has no accounts, no analytics and no network features.</p></div>';
+    const credits = '<div class="credit-list"><p><b>pdf.js</b> (Apache-2.0) renders pages and text layers.</p><p><b>pdf-lib</b> (MIT) writes markups and edits PDF files.</p><p><b>Tesseract.js</b> (Apache-2.0) with the <b>eng</b> and <b>ara</b> trained models (Apache-2.0) reads scanned pages.</p><p><b>Nuqta Arabic OCR</b> (Apache-2.0) and <b>llama.cpp</b> (MIT) are optional downloads for the PC app and are not bundled.</p><p>Everything runs on this device. Waraq has no accounts, no analytics and no network features.</p></div>';
     W.openInfo("About Waraq", '<div class="about-hero"><img src="icons/logo.svg" alt="Waraq"><h3>Waraq</h3><p>Version ' + APP_VERSION + ' · Offline PDF reader and editor</p></div>' + credits);
   }
   function isTypingTarget(t) {
@@ -3743,12 +4351,15 @@
       if (state.menuOpen) { closeMenu(); e.preventDefault(); return; }
       const anyDlg = document.querySelector("dialog[open]");
       if (anyDlg) return;
+      if (autoScroll.on) { stopAutoScroll(); e.preventDefault(); toast("Auto-scroll off."); return; }
       if (!isTypingTarget(e.target)) { if (window.__waraqHandleBack && window.__waraqHandleBack()) e.preventDefault(); }
       return;
     }
     if (document.querySelector("dialog[open]") || state.settingsOpen || isTypingTarget(e.target)) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = String(e.key || "").toLowerCase();
+    if (mod && e.shiftKey && k === "l") { e.preventDefault(); toggleReadAloud(); return; }
+    if (mod && e.shiftKey && k === "u") { e.preventDefault(); toggleAutoScroll(); return; }
     if (mod && !e.shiftKey && k === "o") { e.preventDefault(); openFilesDialog(); return; }
     if (mod && e.shiftKey && k === "s") { e.preventDefault(); runCmd("save-as"); return; }
     if (mod && !e.shiftKey && k === "s") { e.preventDefault(); runCmd("save"); return; }
@@ -3829,7 +4440,7 @@
     ["Fit width / fit page", "Ctrl + 1 / Ctrl + 0"], ["Next / previous page", "Page Down / Page Up"],
     ["First / last page", "Home / End"], ["Turn pages with arrows", "← / →"], ["All commands", "Ctrl + Shift + P"],
     ["Redact", "Ctrl + Shift + R"], ["Insert from file", "Ctrl + Shift + I"], ["Measure", "Alt + Shift + M"],
-    ["Properties", "Alt + Enter"], ["Settings", "Ctrl + ,"], ["Close menu, panel or tool", "Esc"],
+    ["Properties", "Alt + Enter"], ["Read aloud", "Ctrl + Shift + L"], ["Auto-scroll", "Ctrl + Shift + U"], ["Settings", "Ctrl + ,"], ["Close menu, panel or tool", "Esc"],
   ];
   function openSettings(section) {
     closeMenu(); closePopover(); closeSidebar(); closeNotes();
@@ -3838,6 +4449,7 @@
     $("settingsScreen").hidden = false;
     renderSettingsNav();
     renderSettingsSection();
+    if (state.settingsSection === "ocr") refreshNuqtaSection();
   }
   function closeSettings() {
     state.settingsOpen = false;
@@ -3855,6 +4467,7 @@
       state.settingsSection = id;
       renderSettingsNav(); renderSettingsSection();
       $("settingsContent").scrollTop = 0;
+      if (id === "ocr") refreshNuqtaSection();
     }));
   }
   function swRow(key, title, desc) {
@@ -3881,6 +4494,7 @@
       html += swRow("quitOnCloseLast", "Quit when closing last tab", "Close the app instead of showing a new empty tab (Android app only).");
       html += swRow("keepRecent", "Keep recent files", "Store up to six documents on this device so you can reopen them from the start screen.");
       html += swRow("smoothScroll", "Smooth scrolling", "Animate jumps to pages and search results.");
+      html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Auto-scroll speed</div><div class="set-row-desc">Used by View › Auto-scroll (Ctrl+Shift+U). Scroll or press Esc to stop.</div></div><div class="set-ctl">' + segHtml("autoScrollSpeed", settings.autoScrollSpeed === "slow" || settings.autoScrollSpeed === "fast" ? settings.autoScrollSpeed : "medium", [["slow", "Slow"], ["medium", "Medium"], ["fast", "Fast"]]) + "</div></div>";
       html += swRow("arrowNav", "Arrow key navigation", "Left and right arrow keys turn pages when a keyboard is connected.");
       html += staticRow("Print orientation", "Android's print service chooses the orientation automatically.", "Automatic");
       html += swRow("autoSave", "Save changes automatically", "On Android, Waraq writes the PDF with your markups to Downloads/Waraq shortly after each change. The original file is not touched.");
@@ -3930,7 +4544,35 @@
     } else if (sec === "plugins") {
       html += '<h1>Plugins</h1><div class="set-card">' + staticRow("Plugins", "Plugins are not available on Android. Every tool in Waraq is built in and works offline.", "Not included") + staticRow("All tools", "Merge, split, crop, watermark, OCR, export and the other built-in tools are in the All tools dialog.", "Built in") + "</div>";
     } else if (sec === "ocr") {
-      html += "<h1>Text recognition</h1><div class=\"set-card\">";
+      html += "<h1>Text recognition</h1>";
+      if (nuqtaAvailable()) {
+        const st = state.nuqta.status;
+        const installed = !!(st && st.installed);
+        html += '<div class="set-label">Arabic OCR engine</div><div class="set-card">';
+        html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Engine</div><div class="set-row-desc">Tesseract is bundled and fast. Nuqta is a local Arabic AI model with much higher accuracy on scanned Arabic books and vowel marks (tashkeel). Tesseract stays the automatic fallback. Nuqta is used when the language includes Arabic.</div></div><div class="set-ctl">' + segHtml("ocrEngine", settings.ocrEngine === "nuqta" ? "nuqta" : "tesseract", [["tesseract", "Tesseract"], ["nuqta", "Nuqta"]]) + "</div></div>";
+        html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Nuqta output</div><div class="set-row-desc">As written keeps the vowel marks that are visible in the image. No diacritics removes them.</div></div><div class="set-ctl">' + segHtml("nuqtaMode", settings.nuqtaMode === "bare" ? "bare" : "as-written", [["as-written", "As written"], ["bare", "No diacritics"]]) + "</div></div>";
+        html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Speed and accuracy</div><div class="set-row-desc">Nuqta runs offline on your CPU. Best reads the page at 2.4 MP for the highest accuracy (about 1–2 minutes a page). Faster uses 1.2 MP for a quicker result with slightly lower accuracy.</div></div><div class="set-ctl">' + segHtml("nuqtaQuality", settings.nuqtaQuality === "fast" ? "fast" : "best", [["best", "Best"], ["fast", "Faster"]]) + "</div></div>";
+        html += "</div>";
+        html += '<div class="set-label">Nuqta model pack</div><div class="set-card">';
+        if (installed) {
+          html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Nuqta Arabic OCR pack</div><div class="set-row-desc">Installed · ' + esc(st.dir || "") + ' · model ' + W.fmtBytes(st.model_bytes || 0) + '. Works offline.</div></div><div class="set-ctl" style="color:var(--ok);font-size:12px;font-weight:600">Installed</div></div>';
+          if (st.running) html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Engine process</div><div class="set-row-desc">Loaded and waiting for the next page. It stops when Waraq exits.</div></div><div class="set-ctl"><button type="button" class="btn sm" data-act="nuqta-stop">Stop engine</button></div></div>';
+          html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Remove pack</div><div class="set-row-desc">Frees about 760 MB. Tesseract OCR stays available.</div></div><div class="set-ctl"><button type="button" class="btn sm danger" data-act="nuqta-remove">Remove</button></div></div>';
+        } else {
+          html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Nuqta Arabic OCR pack</div><div class="set-row-desc">Not installed. The base app stays small: the pack is a separate download of about 760 MB (Nuqta 0.8B model 560 MB, vision encoder 205 MB, llama.cpp runtime 28 MB). It is fetched from Hugging Face and GitHub, never bundled in the installer.</div></div><div class="set-ctl"><button type="button" class="btn sm primary" data-act="nuqta-download"' + (state.nuqta.downloading ? " disabled" : "") + '>' + (state.nuqta.downloading ? "Downloading…" : "Download pack") + "</button></div></div>";
+          html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Use an existing pack folder</div><div class="set-row-desc">Already have llama-server.exe and the two Nuqta .gguf files? Choose the folder that contains them.</div></div><div class="set-ctl"><button type="button" class="btn sm" data-act="nuqta-locate"' + (state.nuqta.downloading ? " disabled" : "") + '>Choose folder…</button></div></div>';
+        }
+        if (state.nuqta.downloading) {
+          const p = state.nuqta.progress || { phase: "start", percent: 0, overall: 0, overall_total: 792427762 };
+          const pct = clamp(Number(p.percent) || 0, 0, 100);
+          html += '<div class="nuqta-prog"><div class="ocr-meta"><span id="nuqtaProgText">' + esc(nuqtaPhaseLabel(p.phase, p.file)) + '</span><span id="nuqtaProgPct">' + Math.round(pct) + '%</span></div><div class="ocr-track"><div class="ocr-fill" id="nuqtaProgFill" style="width:' + pct.toFixed(1) + '%"></div></div><div class="nuqta-bytes" id="nuqtaProgBytes">' + W.fmtBytes(p.overall || 0) + " / " + W.fmtBytes(p.overall_total || 792427762) + " · keep Waraq open</div></div>";
+        }
+        html += "</div>";
+        html += '<div class="set-label">Fallback engine (bundled Tesseract)</div>';
+      } else {
+        html += '<div class="set-card">' + staticRow("Nuqta Arabic OCR", "The optional Nuqta engine is available in the Windows PC app. On Android and the web, Tesseract reads Arabic and English offline.", "PC app only") + "</div>";
+      }
+      html += '<div class="set-card">';
       html += swRow("autoOcr", "Automatic text recognition", "When you open a scanned PDF, Waraq starts recognising the pages that have no text. A progress sheet shows how it is going and you can cancel it.");
       html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Recognition languages</div><div class="set-row-desc">Choose which language models OCR uses. Arabic text is shown right-to-left and can be selected and copied.</div></div><div class="set-ctl">' + segHtml("ocrLang", settings.ocrLang, OCR_LANGS.map((l) => [l.id, l.label])) + "</div></div>";
       html += '</div><div class="set-label">Recognition models</div><div class="set-card">';
@@ -3938,9 +4580,9 @@
       html += '<div class="set-row"><div class="set-row-main"><div class="set-row-title">Arabic — العربية</div><div class="set-row-desc">ara.traineddata · bundled with the app, right-to-left text supported.</div></div><div class="set-ctl" style="color:var(--ok);font-size:12px;font-weight:600">Installed</div></div>';
       html += '</div><div class="set-card"><div class="set-row"><div class="set-row-main"><div class="set-row-title">Recognise all pages</div><div class="set-row-desc">Reads every page that has no text yet and adds a selectable, copyable text layer.</div></div><div class="set-ctl"><button type="button" class="btn sm primary" data-act="ocr-all">Run OCR</button></div></div></div>';
     } else if (sec === "signatures") {
-      html += '<h1>Signatures</h1><div class="set-card"><div class="set-row"><div class="set-row-main"><div class="set-row-title">Saved signatures</div><div class="set-row-desc">Draw a signature once, then tap a page with the Sign tool to place it. Signatures are written into the PDF when you save.</div></div><div class="set-ctl"><button type="button" class="btn sm primary" data-act="new-sig">Create signature…</button></div></div></div>';
+      html += '<h1>Signatures</h1><div class="set-card"><div class="set-row"><div class="set-row-main"><div class="set-row-title">Saved signatures</div><div class="set-row-desc">Draw, type or upload a signature once, then tap a page with the Sign tool to place it. Signatures are written into the PDF when you save.</div></div><div class="set-ctl"><button type="button" class="btn sm primary" data-act="new-sig">Create signature…</button></div></div></div>';
       const sigs = settings.signatures || [];
-      if (!sigs.length) html += '<div class="set-card">' + staticRow("No signatures yet", "Tap Create signature… and sign with your finger or a stylus.", "") + "</div>";
+      if (!sigs.length) html += '<div class="set-card">' + staticRow("No signatures yet", "Tap Create signature… to draw, type your name or upload an image.", "") + "</div>";
       else {
         html += '<div class="set-card">';
         sigs.forEach((s, i) => {
@@ -3948,7 +4590,7 @@
         });
         html += "</div>";
       }
-      html += '<div class="set-label">Certificates</div><div class="set-card">' + staticRow("Sign with a certificate", "Certificate-based digital signatures (PKCS#12) are not available in this offline build. Use a drawn signature, which is baked into the PDF when you save.", "Not included") + "</div>";
+      html += '<div class="set-label">Certificates</div><div class="set-card">' + staticRow("Sign with a certificate", "Certificate-based digital signatures (PKCS#12) are not available in this offline build. Use a drawn, typed or uploaded signature instead. It is baked into the PDF when you save.", "Not included") + "</div>";
     } else if (sec === "troubleshooting") {
       html += "<h1>Troubleshooting</h1><div class=\"set-card\">";
       html += linkRow("Diagnostics", "App version, runtime and storage details.", "Show", "diagnostics");
@@ -3957,9 +4599,9 @@
       html += linkRow("Clear recent documents", "Remove all documents saved on this device for the start screen.", "Clear", "clear-recent");
       html += "</div>";
     } else if (sec === "about") {
-      html += '<h1>About</h1><div class="set-card"><div class="settings-about"><img src="icons/logo.svg" alt="Waraq logo"><div><h2>Waraq</h2><p>Version ' + APP_VERSION + ' · Offline PDF reader and editor for Android and the web</p></div></div></div>';
+      html += '<h1>About</h1><div class="set-card"><div class="settings-about"><img src="icons/logo.svg" alt="Waraq logo"><div><h2>Waraq</h2><p>Version ' + APP_VERSION + ' · Offline PDF reader and editor for Windows, Android and the web</p></div></div></div>';
       html += '<div class="set-card">' + linkRow("What's new", "See what is new in this version.", "Open", "whats-new") + linkRow("Keyboard shortcuts", "See all keyboard shortcuts.", "Open", "shortcuts") + linkRow("Check for updates", "You are running the latest build.", "Check", "check-update") + "</div>";
-      html += '<div class="set-label">Built with</div><div class="set-card" style="padding:14px"><div class="credit-list"><p><b>pdf.js</b> (Apache-2.0) renders pages and text layers.</p><p><b>pdf-lib</b> (MIT) writes markups and edits PDF files.</p><p><b>Tesseract.js</b> (Apache-2.0) with the <b>eng</b> and <b>ara</b> trained models (Apache-2.0) reads scanned pages.</p><p>Everything runs on this device. Waraq has no accounts, no analytics and no network features.</p></div></div>';
+      html += '<div class="set-label">Built with</div><div class="set-card" style="padding:14px"><div class="credit-list"><p><b>pdf.js</b> (Apache-2.0) renders pages and text layers.</p><p><b>pdf-lib</b> (MIT) writes markups and edits PDF files.</p><p><b>Tesseract.js</b> (Apache-2.0) with the <b>eng</b> and <b>ara</b> trained models (Apache-2.0) reads scanned pages.</p><p><b>Nuqta Arabic OCR</b> (Apache-2.0) and <b>llama.cpp</b> (MIT) are optional downloads for the PC app and are not bundled.</p><p>Everything runs on this device. Waraq has no accounts, no analytics and no network features.</p></div></div>';
       html += '<p class="set-row-desc" style="margin:10px 2px">Waraq keeps its name and logo. Its interface and tools follow the Darkline desktop PDF editor, rebuilt for touch screens.</p>';
     }
     box.innerHTML = html;
@@ -3995,6 +4637,16 @@
       const lab = OCR_LANGS.find((l) => l.id === settings.ocrLang);
       toast("OCR language: " + (lab ? lab.label : settings.ocrLang));
     }));
+    box.querySelectorAll('[data-seg="ocrEngine"], [data-seg="nuqtaMode"], [data-seg="nuqtaQuality"], [data-seg="autoScrollSpeed"]').forEach((b) => b.addEventListener("click", () => {
+      const key = b.dataset.seg;
+      settings[key] = b.dataset.val; saveSettings(); renderSettingsSection();
+      if (key === "ocrEngine") {
+        if (b.dataset.val === "nuqta") toast(state.nuqta.status && state.nuqta.status.installed ? "Arabic OCR engine: Nuqta" : "Nuqta selected. Download the pack below; Tesseract is used until then.");
+        else toast("Arabic OCR engine: Tesseract");
+      } else if (key === "autoScrollSpeed") {
+        toast("Auto-scroll speed: " + b.dataset.val);
+      }
+    }));
     const cp = $("customPaper");
     if (cp) cp.addEventListener("input", () => { settings.customPaper = cp.value; saveSettings(); applyAppearance(); });
     box.querySelectorAll("[data-sig-use]").forEach((b) => b.addEventListener("click", () => {
@@ -4024,7 +4676,11 @@
         if (!text) { toast("Type the stamp text."); return; }
         if (!allStamps().some((s) => s.text.toLowerCase() === text.toLowerCase())) settings.customStamps.push({ text, color: "#c92a2a" });
         settings.stamp = text; saveSettings(); toast('Stamp "' + text + '" added.');
-      } else if (act === "test-sound") playTick(true);
+      } else if (act === "nuqta-download") nuqtaDownloadPack();
+      else if (act === "nuqta-locate") nuqtaLocatePack();
+      else if (act === "nuqta-remove") nuqtaRemovePack();
+      else if (act === "nuqta-stop") nuqtaStopEngine();
+      else if (act === "test-sound") playTick(true);
       else if (act === "ocr-all") { closeSettings(); setTimeout(() => runOcrAll(), 30); }
       else if (act === "new-sig") openSigDialog();
       else if (act === "reload") location.reload();
@@ -4046,7 +4702,7 @@
         if (isDesktop()) sw = "Not used";
         else { try { if (navigator.serviceWorker && navigator.serviceWorker.controller) sw = "Controlling the page"; else if (navigator.serviceWorker) sw = "Not controlling"; } catch (e) {} }
         const tab = activeTab();
-        const err = W.openInfo("Diagnostics", '<dl class="kv"><dt>App version</dt><dd>' + APP_VERSION + '</dd><dt>Runtime</dt><dd>' + (isNative() ? "Android app" : isDesktop() ? "Desktop app" : "Browser at " + esc(location.protocol)) + '</dd><dt>Theme</dt><dd>' + esc(resolvedTheme()) + ' · ' + esc(settings.accent) + '</dd><dt>pdf.js</dt><dd>' + (window.pdfjsLib ? "loaded" : "missing") + '</dd><dt>pdf-lib</dt><dd>' + (window.PDFLib ? "loaded" : "missing") + '</dd><dt>Tesseract.js</dt><dd>' + (window.Tesseract ? "loaded" : "missing") + (state.ocr.workerLang ? " · worker " + esc(state.ocr.workerLang) : "") + '</dd><dt>Service worker</dt><dd>' + esc(sw) + '</dd><dt>Recent documents</dt><dd>' + state.recent.length + '</dd>' + (tab && tab.pdf ? '<dt>Open document</dt><dd>' + esc(tab.name) + " · " + tab.numPages + " pages · " + W.fmtBytes(tab.bytes.byteLength) + "</dd>" : "") + extra + '</dl>');
+        const err = W.openInfo("Diagnostics", '<dl class="kv"><dt>App version</dt><dd>' + APP_VERSION + '</dd><dt>Runtime</dt><dd>' + (isNative() ? "Android app" : isDesktop() ? "Desktop app" : "Browser at " + esc(location.protocol)) + '</dd><dt>Theme</dt><dd>' + esc(resolvedTheme()) + ' · ' + esc(settings.accent) + '</dd><dt>pdf.js</dt><dd>' + (window.pdfjsLib ? "loaded" : "missing") + '</dd><dt>pdf-lib</dt><dd>' + (window.PDFLib ? "loaded" : "missing") + '</dd><dt>Tesseract.js</dt><dd>' + (window.Tesseract ? "loaded" : "missing") + (state.ocr.workerLang ? " · worker " + esc(state.ocr.workerLang) : "") + '</dd>' + (isDesktop() ? '<dt>Nuqta OCR</dt><dd>' + (state.nuqta.status ? (state.nuqta.status.installed ? "installed" + (state.nuqta.status.running ? ", engine running" : "") : "not installed") : "not checked") + '</dd>' : '') + '<dt>Service worker</dt><dd>' + esc(sw) + '</dd><dt>Recent documents</dt><dd>' + state.recent.length + '</dd>' + (tab && tab.pdf ? '<dt>Open document</dt><dd>' + esc(tab.name) + " · " + tab.numPages + " pages · " + W.fmtBytes(tab.bytes.byteLength) + "</dd>" : "") + extra + '</dl>');
         void err;
       } else if (act === "whats-new") showWhatsNew();
       else if (act === "shortcuts") showShortcuts();
@@ -4091,6 +4747,7 @@
     viewer.hidden = true; $("toolbar").hidden = true; $("startScreen").hidden = false;
     renderTabs();
     await setupDesktop();
+    await setupNuqta();
     await loadRecent();
     if (settings.reopenOnLaunch && state.recent.length) {
       setTimeout(async () => {

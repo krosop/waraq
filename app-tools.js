@@ -1782,6 +1782,99 @@
     "select-all-pages": () => notAvailable("Select all pages", "Page ranges are set inside each tool. Leave the range as 1-… to cover every page."),
   };
 
+  /* ---------- Fill PDF form fields ---------- */
+
+  async function fillFormFields() {
+    const tab = needTab(); if (!tab) return;
+    try {
+      const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } = PL();
+      const is = (f, C) => !!C && f instanceof C;
+      const base = await bakeIfNeeded(tab);
+      let doc;
+      try { doc = await PDFDocument.load(base, { ignoreEncryption: true, updateMetadata: false }); }
+      catch (e) { throw new Error("This PDF could not be read for form filling."); }
+      let form;
+      try { form = doc.getForm(); } catch (e) { toast("This PDF has no fillable form."); return; }
+      const all = form.getFields();
+      const items = [];
+      for (const f of all) {
+        let ro = false; try { ro = typeof f.isReadOnly === "function" && f.isReadOnly(); } catch (e) {}
+        if (ro) continue;
+        const name = f.getName();
+        if (is(f, PDFTextField)) {
+          let multi = false; try { multi = f.isMultiline(); } catch (e) {}
+          items.push({ kind: "text", field: f, name, value: f.getText() || "", multiline: multi });
+        } else if (is(f, PDFCheckBox)) {
+          let chk = false; try { chk = f.isChecked(); } catch (e) {}
+          items.push({ kind: "check", field: f, name, value: chk });
+        } else if (is(f, PDFDropdown) || is(f, PDFRadioGroup) || is(f, PDFOptionList)) {
+          let opts = []; try { opts = f.getOptions() || []; } catch (e) {}
+          let cur = ""; try { const sel = f.getSelected(); cur = Array.isArray(sel) ? (sel[0] || "") : (sel || ""); } catch (e) {}
+          if (!opts.length) continue;
+          items.push({ kind: is(f, PDFOptionList) ? "optionlist" : "select", field: f, name, value: cur, options: opts });
+        }
+      }
+      if (!items.length) {
+        W.openInfo("Fill form fields", "<p>No fillable form fields were found in this PDF.</p>" + (all.length ? "<p style=\"margin-top:8px\">The form has only signature or button fields. Use the Sign tool to sign it.</p>" : "<p style=\"margin-top:8px\">XFA forms and flat scans cannot be filled. If this is a scan, run OCR to read it.</p>"));
+        return;
+      }
+      const fields = items.map((it, i) => {
+        const lbl = String(it.name || "").replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() || ("Field " + (i + 1));
+        if (it.kind === "check") return { name: "f" + i, label: lbl, type: "checkbox", value: !!it.value };
+        if (it.kind === "select" || it.kind === "optionlist") {
+          const list = [["", "— none —"]].concat(it.options.map((o) => [o, o]));
+          if (it.value && !it.options.some((o) => o === it.value)) list.splice(1, 0, [it.value, it.value + " (current)"]);
+          return { name: "f" + i, label: lbl, type: "select", value: it.value, options: list };
+        }
+        return { name: "f" + i, label: lbl, type: it.multiline ? "textarea" : "text", value: it.value, rows: 2 };
+      });
+      fields.push({ name: "__flatten", label: "Flatten the form after filling (cannot be edited later)", type: "checkbox", value: false });
+      const vals = await W.openForm({
+        title: "Fill form fields",
+        intro: '<p style="margin-bottom:10px">' + items.length + (items.length === 1 ? " field" : " fields") + ' found. Change the values you need and choose Apply. Nothing leaves this device.</p>',
+        fields,
+        submitLabel: "Apply",
+      });
+      if (!vals) return;
+      let changed = 0, failed = 0;
+      items.forEach((it, i) => {
+        const raw = vals["f" + i];
+        const fld = it.field;
+        try {
+          if (it.kind === "text") {
+            const next = String(raw == null ? "" : raw);
+            if (next !== String(it.value || "")) { fld.setText(next); changed++; }
+          } else if (it.kind === "check") {
+            const want = !!raw;
+            if (want !== !!it.value) {
+              if (want) { if (typeof fld.check === "function") fld.check(); }
+              else if (typeof fld.uncheck === "function") fld.uncheck();
+              changed++;
+            }
+          } else {
+            const next = String(raw == null ? "" : raw);
+            if (next !== String(it.value || "")) {
+              if (!next) { if (typeof fld.clear === "function") fld.clear(); }
+              else fld.select(next);
+              changed++;
+            }
+          }
+        } catch (e) { failed++; console.warn("Could not set form field", it.name, e); }
+      });
+      if (!changed && !failed) { toast("No form fields were changed."); return; }
+      if (!changed) { toast("No fields were filled. PDF forms can only store Latin text in this offline build."); return; }
+      let flattenNote = "";
+      if (vals.__flatten) {
+        try { form.flatten(); flattenNote = " The form was flattened."; }
+        catch (e) { console.warn("Flatten failed", e); flattenNote = " The form could not be flattened."; }
+      }
+      let bytes;
+      try { bytes = await doc.save({ useObjectStreams: true }); } catch (e) { throw new Error("Could not save the filled form."); }
+      const msg = changed + (changed === 1 ? " form field filled." : " form fields filled.") + (failed ? " " + failed + " field" + (failed === 1 ? "" : "s") + " could not store that text." : "") + flattenNote;
+      await W.replaceActive(bytes, { page: W.getCurrentPage(), toast: msg });
+    } catch (err) { handleErr(err); }
+  }
+
   async function toolCommand(id, arg) {
     try {
       switch (id) {
@@ -1869,6 +1962,12 @@
       ],
     },
     {
+      id: "forms", title: "Forms and sign", items: [
+        { id: "fill-form", label: "Fill form fields…", icon: "form" },
+        { id: "create-signature", label: "Create signature…", icon: "sign" },
+      ],
+    },
+    {
       id: "protect", title: "Optimize and protect", items: [
         { id: "reduce", label: "Reduce file size…", icon: "reduce" },
         { id: "size-breakdown", label: "Show file size breakdown", icon: "breakdown" },
@@ -1922,6 +2021,7 @@
   /* Exports for app.js */
   W.CATALOG = CATALOG;
   W.toolCommand = toolCommand;
+  W.fillFormFields = fillFormFields;
   W.buildAnnotatedPdf = buildAnnotatedPdf;
   W.bakeIfNeeded = bakeIfNeeded;
   W.tabHasAnnotations = tabHasAnnotations;
